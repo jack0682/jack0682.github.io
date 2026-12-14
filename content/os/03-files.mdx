@@ -1,0 +1,216 @@
+---
+title: "Files and Storage Devices"
+slug: files-and-devices
+date: 2026-12-15
+summary: "Follow a photograph from a laptop’s flash storage to a spinning hard disk. See how a program can copy every byte without knowing where either drive keeps it."
+---
+
+A mountain lake fills the laptop screen. The photograph came from a file named `lake.jpg` in the Pictures folder. You have plugged in an external hard drive to keep a second copy. Once the copy is ready, you want to be able to take that drive to another computer and open the photograph there.
+
+<Figure
+  src="/images/os/files/photo-and-drive.webp"
+  alt="A laptop displays lake.jpg, a mountain reflected in a lake. A cable connects an external drive to the laptop."
+  width={1536}
+  height={1024}
+  caption={<><strong>Figure 3.1</strong> The cable gives the laptop a route to the second drive. The photograph on the screen tells us nothing yet about what has reached that drive.</>}
+/>
+
+The picture on the screen could stay exactly as it is through the whole operation. Think back to `note.txt` in Lesson 2. The editor could show `spring rain` while the saved file still contained `spring`. A program asked to copy the saved file at that moment would take just `spring` with it. The same distinction holds for a photograph. Enlarge the mountain until it fills the window, then copy the saved file. The lake will come along too.
+
+There is a second reason to look past the screen. The laptop keeps the photograph in electronic chips. The external drive records information magnetically on a spinning surface. A copy has to preserve something precise enough for another computer to recover the whole photograph, even though the two drives have completely different ways of recording it.
+
+## Two folders give the name a meaning
+
+Imagine the copy has finished. A **file manager** is the program that lets you browse folders, select files, and do things like copy or rename them. Here it has two windows open. Pictures belongs to the laptop. Backup is a folder on the external drive.
+
+<Figure
+  src="/images/os/files/two-folders.webp"
+  alt="Pictures and Backup windows each contain a mountain photograph labeled lake.jpg."
+  width={2172}
+  height={724}
+  caption={<><strong>Figure 3.2</strong> Read the folder names above the two thumbnails. The same last part of a path can lead to a different file in each folder.</>}
+/>
+
+Read the little name under each picture. Both say `lake.jpg`. Each window supplies a piece of information that the label leaves out. If you select the picture in the right window and tell the file manager to rename it, the program already knows which folder you were looking at when you made the selection.
+
+A **directory** is the computer’s record of the names available in one place. A folder is the familiar way a file manager shows you a directory. In a simple directory, an entry pairs a name with a way to find the corresponding file or another directory. In Pictures, looking up `lake.jpg` leads to the original. Starting the same lookup in Backup leads to the copy. Within either one of these directories, an exact name can have only one entry at a time.
+
+The folder names themselves need context. Three people who share the laptop might each have a folder called Pictures. To specify a starting point and all the steps from there, a program can use a **path**. Here are two possible paths on a computer running Linux. The exact folder names are choices made for this example.
+
+- `/home/mina/Pictures/lake.jpg` leads to the photograph on the laptop.
+- `/media/mina/Travel/Backup/lake.jpg` leads to the photograph on the external drive.
+
+The first slash means to start at the top of the computer’s arrangement of directories, called the **root**. Each later slash separates one step from the next. In the upper path, look up `home` in the root, then `mina` inside `home`, then `Pictures` inside `mina`. Only now do we look for `lake.jpg`. The lower path takes a different route. This computer has made the external drive’s files available under `Travel`. Once there, the steps through `Backup` to `lake.jpg` work just like the steps on the laptop.
+
+When you open a folder and see its contents appear, the program has already done much of this work. It can keep track of that directory and use a short name relative to it. A recent files list, on the other hand, might show just `lake.jpg` twice. Showing the containing folders would help you decide which entry to choose.
+
+The [textbook chapter *Files and Directories*](https://pages.cs.wisc.edu/~remzi/OSTEP/file-intro.pdf) gives the underlying idea a useful degree of precision. A directory lets the computer get from a name a person chose to a reference the system can follow. We can make a fairly surprising prediction from this small distinction. If a directory entry changes, a person may need a new path to reach a photograph even when every detail of the stored image stays the same.
+
+## The part of a file that travels
+
+A path gets us to the photograph. Now consider the contents that the copying program must carry across. To see the smallest pieces of the job, start with a file short enough to read in full.
+
+Computers use a unit of information called a **byte**. On this laptop, one byte can hold any one of 256 different values, which we can number from 0 through 255. An agreement about the meanings of those values lets a program use bytes to record text. Such an agreement is called a **character encoding**.
+
+Suppose the editor has now saved `spring rain` in `note.txt` using an encoding called [UTF-8](https://www.rfc-editor.org/rfc/rfc3629). Each of the letters in these two words takes one byte, as does the space. Assume the file contains exactly that text, with no extra bytes at the start and no line break at the end. The first word takes six bytes. The space takes one, and the last word takes four. The file is eleven bytes long.
+
+Here we can count the letters and space to find the length because we know both the text and its encoding. With other text the shortcut breaks down. In UTF-8 the single letter `é` written as one accented character takes two bytes. A program that copies files can use the byte count directly even when it has no idea which language the author used.
+
+Two properties of those eleven bytes matter equally. One is the value of each byte. The other is its place in the sequence. Move the four bytes for `rain` to the front, follow them with the space, and put the six bytes for `spring` at the end. The result is `rain spring`. Counting how many times each value appears would give exactly the same answer for the two files. A reader can tell them apart immediately.
+
+For our purposes, the **contents of a regular file** are an ordered sequence of bytes with a definite length. Regular files are the ordinary stored documents, pictures, recordings, and similar items we work with here. An empty file has length zero and can already have a name in a directory.
+
+That description takes us surprisingly far with the photograph. JPEG is a **file format**, a set of rules for representing an image in bytes. A photo viewer understands enough of those rules to work out the dimensions and reconstruct the picture. The viewer can then draw a large mountain in one window and a tiny preview of the same scene in another. A copying program can carry out its entire job without reconstructing a single pixel.
+
+Imagine replacing the photograph with a recording made beside the lake. The program that plays the recording will need to understand how those bytes describe sound. The copying program has the same task as before. For an exact copy of the contents, **the lengths must agree and the byte at every position must agree**. That one test works for the note, the photograph, and the recording.
+
+## Opening a file and reading it in pieces
+
+To give a program a precise way to ask for part of a file, we need a way to specify where the part begins. A **byte offset** counts how many bytes come before a position, measured from the start of the file. The first byte has offset zero because nothing precedes it. At offset six we have already passed six bytes. In `spring rain` the byte waiting there is the space.
+
+The two occurrences of `r` make useful landmarks. The first follows `sp`, so its offset is two. The second follows `spring` and the space, so its offset is seven. A request for one byte at offset seven gets the second `r` even though the computer can find exactly the same byte value earlier in the file. A position gives us a way to pick one occurrence.
+
+Here is one common way a program reads a file on Linux. It asks the operating system to **open** the file for reading, supplying a path. The system follows the path and checks whether the program is allowed to read the file. If all goes well, the program gets back a small number it can use to refer to the open file. Linux calls this number a [file descriptor](https://man7.org/linux/man-pages/man2/open.2.html). We will call it a **handle**. The program can use the handle for a succession of requests and close it when it is done.
+
+A **read** asks the system to put some of the file’s bytes into an area of the program’s working memory. The program specifies the handle, where to put the bytes, and how many it has room for. The system reports how many it supplied. For an ordinary sequence of reads, the system also remembers a position for this opening of the file. Each successful read moves that position forward by the number of bytes delivered.
+
+Give the program room for four bytes at a time. Open `note.txt` afresh, keep its contents fixed, and suppose each request gets as much as the file has left to offer, up to four bytes.
+
+1. At offset zero, the first read brings back `spri`. Four bytes have gone by, so the next position is four.
+2. At offset four, the next four bytes are `n`, `g`, the space, and `r`. The position advances to eight. The program has already received the first letter of the second word.
+3. At offset eight, only `ain` remains. The read supplies three bytes. The position advances to eleven, just past the last byte.
+4. At offset eleven, another request for four bytes supplies zero. We have reached the **end of the file**.
+
+Notice where the second word split. One part arrived with the tail of the first word. The rest arrived on the next read. Putting the delivered bytes together in order restores the entire text. Even a split through the middle of a character that takes several bytes is harmless to a copier that preserves all the pieces in order.
+
+The [Linux rules for reading](https://man7.org/linux/man-pages/man2/read.2.html) explain why the count matters. A read can return fewer bytes than requested. A program can use the reported count, keep going until a request for more yields zero, and handle an error separately. A failed request gives the program a reason to stop and report trouble. Treating every failure as a normal end would let an incomplete file pass for a complete one.
+
+There is a subtle detail in the phrase “this opening of the file.” Suppose a second program independently opens `note.txt` just after the first has received `spri`. The second program’s first four bytes will also be `spri`. The first program can continue from offset four. The contents belong to the file. How far a reader has got belongs to the work of reading it.
+
+## A common set of operations for two different drives
+
+Follow the photograph down into the laptop and the drive beside it. Removing their covers would reveal quite different machinery.
+
+<Figure
+  src="/images/os/files/storage-devices.webp"
+  alt="A narrow solid-state drive with rectangular chips beside a hard disk with its circular platter and pivoting arm exposed."
+  width={2172}
+  height={724}
+  caption={<><strong>Figure 3.3</strong> The chips on the left can be read electronically. On the right, a moving arm positions a head over a spinning surface.</>}
+/>
+
+The laptop’s **solid-state drive**, or **SSD**, stores the photograph in chips. Inside the chips are tiny structures called cells. The cells in [flash storage](https://pages.cs.wisc.edu/~remzi/OSTEP/file-ssd.pdf) can hold electrical charge even after the power goes off. The drive can distinguish several possible conditions of a cell by measuring how it behaves electrically. It uses those distinctions to record information. Getting data from a different part of a chip involves selecting different electronic circuits.
+
+The external **hard disk drive**, or **HDD**, contains a rotating disk called a **platter**. Its surface has a magnetic coating that can retain a pattern after the drive stops spinning. A small part called a **head**, carried on a moving arm, can sense the recorded pattern as the surface passes underneath. To reach information near the center after reading near the edge, the drive has to move the arm.
+
+Imagine building the photo viewer around that arm. The viewer could ask the drive to move it to a particular distance from the center, wait for the right stretch of surface, and read a piece of the photograph. Even on the hard disk, the viewer would need help finding the right distance for each new photo. On the SSD the very first instruction would be meaningless. There is no arm to move.
+
+The operating system offers the viewer a much smaller set of things to learn. Supply a path to open a file. Use the resulting handle to ask for bytes. Keep track of how many arrive. Close the handle when finished. The same routine works for a path through Pictures and a path through Backup. The hardware differences still require work, and the operating system and the drives take care of that work.
+
+This is an example of **abstraction**. We choose the properties and operations that someone using a system needs to rely on, give them precise meanings, and leave other details to the parts that carry out the work. The file gives a program an ordered sequence of bytes. Reading gives it a way to obtain some of that sequence. If the first read of `note.txt` delivered four bytes, we already know where the next sequential read begins. At offset four in `spring rain`, we find the letter `n`.
+
+If both copies of the photograph have identical contents, the viewer can expect identical bytes at offset seven. To predict how long it will wait for them, we need to know more about the two drives in Figure 3.3.
+
+## From a place in the file to a place on a drive
+
+Look closely at the surface of the hard disk. In a simplified drawing, the information lies along concentric circles called **tracks**. Each track is divided into short stretches called **sectors**. The highlighted part of the drawing represents one such stretch.
+
+<Figure
+  src="/images/os/files/disk-sector.webp"
+  alt="A disk platter divided into concentric tracks, with one small segment shaded black near the upper right."
+  width={2172}
+  height={724}
+  caption={<><strong>Figure 3.4</strong> The dark patch occupies part of one track. To read it, the head must reach that track and the patch must rotate underneath. The layout is simplified.</>}
+/>
+
+To read that part of the [spinning disk](https://pages.cs.wisc.edu/~remzi/OSTEP/file-disks.pdf), the drive first needs the head over the right track. The desired sector also has to pass under the head. Suppose the head reaches the track just as the sector slips past. The disk has to turn almost a full circle before the sector comes around again. If the next piece we need follows immediately on the same track, the drive may be able to pick it up as the disk continues to turn.
+
+The drive contains electronics called a **controller** that handle details such as positioning the head. The computer can ask for data in numbered units called **blocks**. Each holds a fixed number of bytes on a given drive. The controller works out how to obtain the data for a particular block. A block number is useful even on an SSD, whose controller can find the data in flash cells. A shared way to number units of storage allows much of the operating system to work with either drive.
+
+We now have two sets of numbers. A file has byte offsets. A drive has block numbers. Offset zero comes up in every nonempty file on the laptop, so it cannot by itself tell us which block to read. Something has to remember which storage belongs to each file.
+
+A **file system** provides the rules and records for organizing files and directories on storage. Operating system software uses those records to look up a name, find the length of a file, and locate the data for different parts of it. The length and the information about where to look are examples of **metadata**, information the system keeps about the file.
+
+Consider a tiny [model of a file system](https://pages.cs.wisc.edu/~remzi/OSTEP/file-implementation.pdf) in which each block holds just four bytes. Real drives use much larger blocks. Suppose the system has found three free blocks on the drive for `note.txt`, numbered 28, 91, and 42. It records them in that order for the file.
+
+- Block 28 holds `spri`, the bytes at offsets zero through three.
+- Block 91 holds `n`, `g`, the space, and `r`, at offsets four through seven.
+- Block 42 holds `ain`, at offsets eight through ten. One byte of space in the block is left over.
+
+File order now gives us a piece of information we could never recover by sorting the block numbers. After 28 we need 91, even though 42 comes earlier in numerical order. The file length gives us another piece. Three blocks offer room for twelve bytes. The length of eleven tells us to stop after the third byte of the last block.
+
+## One read that crosses a boundary
+
+Take that same arrangement and start reading at offset six. We want four bytes, so the result should be the space followed by `rai`. It is easy to find those characters by eye in `spring rain`. Now work out how to find them using just the records available to the file system.
+
+Six bytes lie before our starting position. Four of them fill the first block of the file. The other two occupy the beginning of the second block. The second block on the file’s list is 91. Skipping two bytes there brings us to the space. That gives us our starting point.
+
+Only two bytes remain in block 91, the space and `r`. To finish the request we need two more. Following the file’s list brings us to block 42. Taking the first two bytes there gives us `a` and `i`. Together the pieces supply exactly the four requested bytes, leaving the final `n` for later.
+
+Now suppose we copy the note to a second drive using the same four-byte model. On this drive blocks 10, 11, and 12 happen to be free. The second file system can place the note there. A reader starting at offset six will get two bytes from block 11 and two from block 12. **The offset stays meaningful across the copy because it measures distance from the beginning of the contents.** A block number on the first drive has no such meaning on the second.
+
+This explains why one read by an application can involve several pieces of work inside the computer. It also helps explain the opposite case. The system may have kept a copy of block 91 in working memory after an earlier read. Keeping data nearby in case it is needed again is called **caching**. If both needed blocks are already available there and up to date, the system can assemble the four bytes without asking the drive to read anything this time.
+
+A drawing of the head moving across a disk can explain a long wait when the computer has to fetch the data. The same drawing tells us very little about a second read served entirely from memory. To explain a particular delay, we would need to know which work actually happened.
+
+## Copying a photograph with room for only one piece
+
+Return to `lake.jpg`. Suppose the file contains 2,500,000 bytes, and the program doing the copying sets aside room in working memory for 1,000,000 bytes. A temporary area that holds data on its way from one place to another is called a **buffer**. We can follow a complete copy with just this one buffer. Assume the original stays unchanged throughout, the destination name is free, and nobody else writes to the new file.
+
+The program opens the photograph in Pictures for reading. It creates an empty file called `lake.jpg` in Backup and opens it for writing. A **write** asks the operating system to take bytes from the program’s memory and put them into a file. In this example the program writes straight through from the beginning, extending the new file as it goes.
+
+Suppose first that every request transfers as much as possible.
+
+1. The program reads the first million bytes from Pictures. It writes all of them to Backup. Both open files are now at offset 1,000,000. The destination contains exactly the first million bytes of the photograph.
+2. The program uses the same buffer again. Reading the next million bytes replaces the first million in memory. Those earlier bytes have already been accepted for the destination file, so the program can safely reuse the space. After the second write, both positions are at 2,000,000.
+3. Another request for a million bytes gets only 500,000. The program writes exactly 500,000 bytes. Both positions reach 2,500,000. A further read finds the end of the source. The program finishes by closing both handles and checking for errors.
+
+There is a trap in the third step. Imagine that the last read filled the front half of the buffer and left the back half untouched. The back half would still hold part of the previous million. A program that always wrote the full buffer would produce a file 3,000,000 bytes long. All the original bytes would be there, in the right order, followed by half a million stale bytes. This is why our test of a copy included the length.
+
+The count reported by a [write](https://man7.org/linux/man-pages/man2/write.2.html) deserves just as much attention. Suppose the first write accepts only 600,000 bytes. The reader has reached 1,000,000 and the writer has reached 600,000. The missing 400,000 are still in the buffer. If the program can continue, it should write just those remaining bytes before reusing the space. Sending the entire million again would repeat the first 600,000. Reading the next million too soon would wipe out the piece still waiting to be written.
+
+There is a simple way to check the reasoning after any number of trips through the buffer. **Each time the program is ready to refill it, the new file should contain exactly the part of the original read so far.** At the start both counts are zero. Each complete transfer extends the match by the number of fresh bytes received. At the end there is nothing left in the original to add. The argument works for any buffer size, including one that fits the entire file.
+
+## Renaming a photograph while a viewer has it open
+
+Leave the copy in Backup alone for a moment. Back in Pictures, rename `lake.jpg` to `dawn.jpg`. Assume the new name is free and the file manager performs an ordinary rename within the same directory.
+
+<Figure
+  src="/images/os/files/rename.webp"
+  alt="Two views of an upright mountain photograph. The first label says lake.jpg and the second says dawn.jpg."
+  width={2172}
+  height={724}
+  caption={<><strong>Figure 3.5</strong> Read from left to right as time passes in Pictures. A change to the directory gives the same photograph a new name.</>}
+/>
+
+The two views show successive moments. Before the change, the directory contains an entry for `lake.jpg`. Afterward, the entry for `dawn.jpg` leads to the same file. The system has work to do to record the change in the directory. It can leave all 2,500,000 bytes of the photograph where they are. A large video can be just as easy to rename as an eleven-byte note because the quantity of image or sound data plays so little part in this operation.
+
+Two programs can now have quite different experiences with the old name. Imagine the viewer had already opened the photograph and read its first hundred bytes. On Linux an ordinary [rename preserves open handles](https://man7.org/linux/man-pages/man2/rename.2.html). The viewer can use its handle to read the next hundred bytes from offset one hundred. The operating system has already followed the old path and established which file the viewer was reading.
+
+Meanwhile a second program tries to open the original path from a recent files list. It reaches Pictures and looks up `lake.jpg`. That entry is gone. The attempt fails, even as the first program continues reading the photograph. Both outcomes follow from the difference between finding a file by name and continuing to use a file already found.
+
+Take the example one step further. Suppose a camera now imports a different photograph into Pictures and gives it the newly available name `lake.jpg`. Trying the old path again will succeed. The second program will see the newly imported photograph. The first program can still read the mountain lake through its handle. A path describes a route through the directories as they stand when the system follows it. Saving the spelling of a path gives us no guarantee about what will be waiting there tomorrow.
+
+## Two matching photographs can have separate futures
+
+Go back to the moment just after the successful copy, before the rename. Each folder contains a file called `lake.jpg`. This time open the one in Backup in a photo editor, rotate it a quarter turn clockwise, and save the changed image to that file. Close the editor and open each file afresh in the same viewer.
+
+<Figure
+  src="/images/os/files/rotated-copy.webp"
+  alt="Two thumbnails named lake.jpg. The mountain peak points up in the left photo and to the right in the other."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 3.6</strong> After we reopen both files, the mountain peak points to the right only in Backup. Saving a rotation there left the original in Pictures upright.</>}
+/>
+
+The mountain in Pictures is still upright. In Backup the peak now points to the right. We have taken care to save the change into the second file and to reopen both, so a temporary change of view in the editor cannot explain the difference. The two files began with matching contents. The ordinary copy created a separate destination, and the editor changed that destination alone.
+
+Now consider a slightly different history. A file manager can show the same folder in two windows. Open Pictures twice and select `lake.jpg` in each. Two windows and two matching previews are entirely consistent with there being just one file. Save a rotation to that file, close both views, and reopen the path in each. Both should now show the rotation. Counting windows would give exactly the same answer in these two histories. Following the operations that produced them explains the different results.
+
+Even the first pair of matching previews in Figure 3.2 gave us limited evidence. Two photos can look alike at a small size and differ in the fine detail of the trees. Two files can even display the same full picture while recording different information about when the picture was taken. To check the contents precisely, a program can open both files, compare the bytes in order, and check that it reaches both ends together. With the files held fixed, that settles whether their contents agree at the time of the comparison.
+
+A successful comparison still leaves a separate issue for someone planning to take the drive away. The operating system may be able to read back recent writes from working memory while the drive is still recording them. Systems provide ways to [request that pending changes reach storage](https://man7.org/linux/man-pages/man2/fsync.2.html). For the person at the laptop, the practical last step is to ask the system to eject the drive and wait for confirmation before unplugging it. That gives the system a chance to finish work on the file and the directory needed to find it.
+
+The photograph can travel because a program has a precise account of what to preserve. The path lets it find the source. The sequence of bytes gives it something it can reproduce in a new file. The destination file system can choose its own blocks, and the hard drive can turn the data into a magnetic pattern. Another computer that understands the drive’s file system and the JPEG format can recover the scene.
+
+One small part of the copy deserves another look. We gave the copying program a million bytes of working memory and let it use that space again and again. While it works, a music player might need space for the next few moments of sound, and the editor might need time on the processor to respond to a keystroke. **Lesson 4** follows the music and the typing together to see how an operating system shares memory and processor time.
