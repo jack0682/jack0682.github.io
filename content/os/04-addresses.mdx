@@ -5,43 +5,86 @@ date: 2026-12-10
 summary: "A five-byte sensor packet takes eight bytes in a C struct. Trace the difference through virtual addresses, pointer arithmetic, byte order and alignment."
 ---
 
-A sensor sends a one-byte readiness flag followed by a four-byte position. Its manual says the position is unsigned, most significant byte first. A capture contains five bytes.
+A sensor sends a one-byte readiness flag followed by a four-byte position. A flag records a simple condition. Here a 1 means the reading is ready. The position is **unsigned**, so it can represent zero and positive values. The manual says to send its most significant byte, the one carrying the greatest weight, first.
+
+Here is one captured packet. Each pair of hexadecimal digits is a byte, and the first byte received is on the left. In hex the digits after 9 are A through F, worth 10 through 15.
 
 ```text
 01 12 34 56 78
 ```
 
-The flag is set and the position is `0x12345678`. A teammate writes a C structure with the same fields in the same order. On the development machine, `sizeof(struct Sample)` reports **eight**. Before copying a single byte, we need to answer three questions. Whose address space are we in? Where does each field begin? Which byte carries the most weight?
+Separate the first pair, `01`, from the remaining four. The sensor is ready, and joining `12`, `34`, `56` and `78` in order gives the position `0x12345678`.
+
+A teammate writes a C structure with the same fields in the same order. On the development machine, `sizeof(struct Sample)` reports **eight bytes**. Where did the extra three come from? To see why copying the five bytes directly can give us the wrong position, we'll trace which byte each address refers to and how much each byte contributes to a number.
 
 ## An address belongs to an address space
 
-Imagine memory as a row of numbered locations, each holding one eight-bit byte. An address selects a location. A read returns the value there. A write supplies a new value. In a simple circuit an address decoder selects the storage location and a control signal specifies the operation. A modern CPU may satisfy a read from cache without a trip to DRAM.
+Imagine memory as a row of numbered locations, each holding one eight-bit byte. The number of a location is its **address**. Its contents are the **value** stored there. If address `0x1000` holds `0x12`, a read from `0x1000` returns `0x12`. A write can change the value there to `0x34` while the address stays the same.
 
-With 32 address bits and every combination available, there are 2³² byte locations, or 4 GiB. A 64-bit processor may implement fewer than 64 bits of virtual or physical addressing. The amount of RAM installed is a separate question.
+In a simple circuit an address decoder selects the storage location and a control signal specifies the operation. A modern CPU may find the requested data in a cache, a small store of recently used data, and avoid a trip to main memory.
 
-Consider two Linux processes with separate page tables. Suppose each reads a valid user-space pointer with the numerical address `0x1000`. In this hypothetical mapping, process A reaches physical address `0xA000` and process B reaches `0xF000`. The same number can name different storage. Shared memory also allows the reverse situation. Two different virtual addresses can refer to the same physical page.
+Each extra address bit doubles the number of locations we can name. Two bits give four choices, `00` through `11`. With 32 bits and every combination available, there are `2³² = 4,294,967,296` byte locations, or 4 GiB. That counts available addresses. How much physical RAM is installed is a separate question. Even a 64-bit processor may implement fewer than 64 bits of addressing.
+
+### Whose address is 0x1000?
+
+A running program, or **process**, normally works with **virtual addresses** (VA). For ordinary RAM, the hardware translates these into **physical addresses** (PA). Linux keeps track of the translation in tables that map chunks of virtual memory called **pages** to physical memory.
+
+Read the top row of the figure from VA to PA, then repeat for the bottom row. Both processes ask to read `0x1000`. They use separate page tables, so in this example A reaches `0xA000` and B reaches `0xF000`.
 
 <Figure src="/images/os/04b.webp" alt="Virtual address 0x1000 maps to physical address 0xA000 in process A and 0xF000 in process B." width={1774} height={887} />
 
-Linux manages the mappings and permissions. The processor's **memory management unit** (MMU) translates addresses and checks access. A translation cache called the TLB can save a page-table walk. An ordinary successful load can run entirely in hardware. A page fault gives the kernel a chance to handle a missing page or reject an invalid access. The [Linux page table guide](https://docs.kernel.org/mm/page_tables.html) follows that path in detail.
+Suppose each page holds 4 KiB, or 4,096 bytes. An **offset** counts bytes from a starting address. The first byte has offset 0. To locate `0x1008`, subtract the start of its page, `0x1000`. The offset is eight bytes. Translation changes the page base and keeps this offset.
 
-This is why sending another process the number printed by `%p` rarely solves a communication problem. Send the data, or agree on a shared region and an offset from its beginning.
+| Process | Physical page start | Add the offset | Physical address |
+| --- | --- | --- | --- |
+| A | `0xA000` | `0xA000 + 8` | `0xA008` |
+| B | `0xF000` | `0xF000 + 8` | `0xF008` |
+
+These addresses are examples on paper. Linux can also map the same physical page into two processes at different virtual addresses. That is one way to share data.
+
+The processor's **memory management unit** (MMU) translates addresses and checks permissions. It can reuse a recent translation stored in the **translation lookaside buffer** (TLB). If the translation is missing from that cache, the processor may have to look through the page tables. A missing cache entry alone is ordinary. A problem such as a page being absent from RAM or a forbidden write can trigger a **page fault**, handing control to the kernel. The kernel may bring in the page and retry or reject the access. The [Linux page table guide](https://docs.kernel.org/mm/page_tables.html) follows this path in detail.
+
+Sending another process the pointer printed by `%p` tells it a number from your address space. As the figure shows, that number can lead somewhere else in the recipient's address space. Send the data itself, or agree on a shared region and send an offset from its beginning.
 
 ## Count elements before counting bytes
 
-In C, suppose `uint32_t *p` points at the first element of a three-element array. The pointer object has storage of its own. The expression `&p` locates that storage, `p` gives the address of the first element, and `*p` accesses the element itself.
+Take a three-element array in C. Each element is a `uint32_t`, an unsigned integer exactly 32 bits wide. With eight bits per byte, each element occupies `32 / 8 = 4` bytes.
 
-On our eight-bit-byte machine each element spans four bytes. If the first starts at `0x1000`, the second starts at `0x1004` and `p + 2` points to `0x1008`. The compiler scales the index by the element size. You may form `p + 3` as an end marker, but dereferencing it would overrun this array.
+```c
+uint32_t a[] = {0x12345678, 20, 30};
+uint32_t *p = a;
+```
 
-The CPU checks page permissions. The C language also imposes rules about object lifetimes, bounds, types and alignment. Reading past an array or using a pointer after its object has been freed can violate those rules while staying inside a mapped page. A quiet run proves little about the validity of the access. A memory leak is a different failure, where allocated storage goes unreleased.
+The star in the declaration says that `p` is a **pointer** to a `uint32_t`. It stores the address of the first element. Suppose that element begins at virtual address `0x1000`.
+
+| Expression | How to read it | Result in our example |
+| --- | --- | --- |
+| `p` | Address stored in the pointer | `0x1000` |
+| `*p` | Follow the pointer to the value there | `0x12345678` |
+| `&p` | Find the address of the pointer variable itself | A separate address |
+| `p + 1` | Step forward one element | `0x1004` |
+| `*(p + 1)` | Read that second element | `20` |
+
+The star in an expression like `*p` means **dereference**, or follow the address. To read `*(p + 2)`, first calculate `2 × 4 = 8` bytes. Add eight to the base to get `0x1008`. Then read the four bytes starting there. They hold the third element, 30. In C, `a[2]` expresses the same access.
+
+Try one more step. `p + 3` is `3 × 4 = 12` bytes from the start. Twelve is C in hexadecimal, giving `0x100C`. The array ends at the preceding byte, `0x100B`. C lets us form this one-past pointer as an end marker. Dereferencing it would overrun the array.
+
+All twelve array bytes and the end marker can fall within one page. The CPU may see a readable page even when C's bounds rules forbid the access. The same issue can arise after a program frees an object and tries to use an old pointer to it. C also has rules about types and alignment. A quiet run proves little about whether an access was valid. A **memory leak** is a different problem, where allocated storage goes unreleased.
 
 ## Give the lowest address a meaning
 
-Lay out `0x12345678` at four consecutive addresses, reading from low address to high. **Little-endian** storage puts the least significant byte, `78`, first. **Big-endian** storage puts `12` first. Both preserve the bit order within each byte.
+First try a smaller number. Two bytes can hold 65,536 different values. The low byte counts single units. The high byte counts groups of 256, because a byte has `2⁸ = 256` possible values. Given bytes `01 02` in increasing address order, which byte gets multiplied by 256?
+
+- **Big-endian** puts the most significant byte first. The value is `1 × 256 + 2 = 258`.
+- **Little-endian** puts the least significant byte first. The value is `1 + 2 × 256 = 513`.
+
+Now find `78` in each row of the figure. It contributes single units to `0x12345678` in both rows. The column tells you where to find it in memory. If the number starts at `0x1000`, column `+0` means `0x1000` and column `+3` means `0x1003`.
 
 <Figure src="/images/os/04.webp" alt="At offsets zero through three, little-endian stores 78 56 34 12 and big-endian stores 12 34 56 78." width={1774} height={887} />
 
-The sensor sends `12 34 56 78`. Copying those four bytes into a little-endian unsigned integer gives `0x78563412`. The receiver has all the right bytes and has given them the wrong weights. A short test with `01 02` makes the error easy to spot. Big-endian decoding gives 258 and little-endian decoding gives 513. For devices that split a reading across two 16-bit registers, check which register comes first as well.
+The top row puts `78` at the lowest address and the bottom row puts it at the highest. Only whole bytes move. The bits within each byte keep their order.
+
+The sensor sends `12 34 56 78`. Copy those bytes directly into a little-endian unsigned integer and `12` gets the units place. The value becomes `0x78563412`. For devices that split a reading across two 16-bit registers, check which register comes first as well.
 
 ## Find the missing three bytes
 
@@ -54,18 +97,39 @@ struct Sample {
 };
 ```
 
-On a common x86-64 Linux layout, `position` needs four-byte alignment. The compiler places `ready` at offset 0, leaves offsets 1 through 3 as padding, and places `position` at offsets 4 through 7. In the packet the position starts at offset 1. The two layouts disagree even on a big-endian machine with those alignment rules.
+On a common x86-64 Linux layout, `position` needs four-byte **alignment**. Its starting address must be divisible by four. Suppose the structure begins at `0x1000`. After the one-byte `ready`, the next free address is `0x1001`. The next multiple of four is `0x1004`. The compiler leaves a gap of three unused bytes called **padding**.
+
+| Offset from start | Sensor packet | C structure on this machine |
+| --- | --- | --- |
+| 0 | Ready flag | Ready flag |
+| 1 through 3 | First three position bytes | Padding |
+| 4 | Last position byte | Start of position |
+| 5 through 7 | Past the packet | Rest of position |
+
+That gives `1 + 3 + 4 = 8` bytes. Imagine reading the structure's position directly from the packet. At offset 4 only one byte remains, yet the read needs four. Even a machine with the sensor's byte order could have this layout problem.
 
 Casting a packet pointer to `struct Sample *` risks an unaligned access, a type violation and a read past the end. Packing the structure would still leave byte order unresolved. Decode the wire format explicitly.
 
 ## Lab · Verify the layout and decode a packet
 
-Run this in a Linux shell with a C11 compiler. It inspects an integer through an unsigned character pointer, which C permits for examining object bytes. It assembles the position one byte at a time so the arithmetic is independent of the host's byte order.
+Run this in a Linux shell with a C11 compiler. Predict the size of the packet, the offset of `position` in the structure and the distance between `p` and `p + 2`.
+
+The key line is `ticks = (ticks << 8) | packet[i]`. Shifting left by eight bits makes room for one byte, just as multiplying by 100 makes room for two digits in decimal. The bitwise OR operator `|` inserts the incoming byte into the eight newly empty positions. Start at index 1 because index 0 holds the flag.
+
+| Index | After shifting left | Incoming byte | New `ticks` |
+| --- | --- | --- | --- |
+| 1 | `0x00000000` | `12` | `0x00000012` |
+| 2 | `0x00001200` | `34` | `0x00001234` |
+| 3 | `0x00123400` | `56` | `0x00123456` |
+| 4 | `0x12345600` | `78` | `0x12345678` |
+
+The arithmetic gives the same result on either byte order. At the end we inspect the integer through an unsigned character pointer, which C permits for examining object bytes.
 
 ```bash
 (
   work=$(mktemp -d) || exit 1
   cd "$work" || exit 1
+  trap 'rm -f sample.c sample && rmdir "$work"' EXIT
   cat > sample.c <<'C'
 #include <inttypes.h>
 #include <limits.h>
@@ -101,12 +165,36 @@ C
 )
 ```
 
-On a typical x86-64 Linux machine, expect `wire=5 struct=8 alignment=4 offset=4`. The decoded position prints `12345678` while the last line reads `78 56 34 12`. The numerical value survived even though the host stores its bytes in the opposite order.
+Here is one run on x86-64 Linux.
 
-The addresses can change across runs. Compare their spacing. To see the shell's own virtual mappings, run `head /proc/$$/maps`. The [maps manual](https://man7.org/linux/man-pages/man5/proc_pid_maps.5.html) explains the read, write, execute and private or shared flags. For the language rules, see sections 6.3.2.3, 6.5.6 and 6.7.2.1 of the [C11 committee draft](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf).
+```text
+wire=5 struct=8 alignment=4 offset=4
+ready=1 position=12345678
+p=0x7fffd3fc7ec4 p+2=0x7fffd3fc7ecc &p=0x7fffd3fc7e98
+78 56 34 12
+```
+
+1. `sizeof` measures each object in bytes. `_Alignof` gives the integer's alignment requirement and `offsetof` reports the actual start of the member. Both happen to be four here.
+2. The second line prints the decoded number in hex. Compare it with the final row of the shift table.
+3. Your addresses can vary. Here the last hex digit changes from 4 to C, so the distance is `12 − 4 = 8` bytes. The third address belongs to `p` itself.
+4. The final line reads the stored bytes from low to high addresses. This host is little-endian. Compare that line with the top row of the byte-order figure.
+
+To see the shell's own virtual mappings, run `head /proc/$$/maps`. The shell replaces `$$` with its process ID. The [maps manual](https://man7.org/linux/man-pages/man5/proc_pid_maps.5.html) explains the read, write, execute and private or shared flags. For the language rules, see sections 6.3.2.3, 6.5.6 and 6.7.2.1 of the [C11 committee draft](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf).
 
 ## Check your understanding
 
-**If both endpoints are little-endian, can they exchange raw structs?** They still need to agree on offsets, widths and padding. Explicit serialization makes those choices testable.
+Try each question before opening the explanation.
 
-**Where should a receiver check the packet length?** Before reading the fields. The lab's fixed array has five known bytes. A real receive operation can deliver fewer.
+<details>
+<summary>If both endpoints are little-endian, can they exchange raw structs?</summary>
+
+Matching byte order alone is insufficient. A sender that starts the integer at offset 1 and a receiver that expects it at offset 4 will disagree about which bytes form the integer. Specify field widths, offsets and byte order explicitly, then test a packet with known values.
+
+</details>
+
+<details>
+<summary>Where should a receiver check the packet length?</summary>
+
+Before reading any of the fields. The lab's fixed array has five known bytes. If a real receive operation returns four, the last valid index is 3 and the loop would try to read index 4. Wait for the missing byte or reject the incomplete packet as the protocol requires.
+
+</details>

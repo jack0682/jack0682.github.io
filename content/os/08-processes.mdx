@@ -5,13 +5,28 @@ date: 2026-12-14
 summary: "Watch a child change a private counter, replace its entire program and report a result. Track the PID, the memory and the exit status separately."
 ---
 
-Your log shows a counter changing from 10 to 99. On the very next line the **same PID** reports 10 again. The parent also reports 10. Where did the update go?
+A wheel monitor starts with a counter at 10. A helper changes it to 99. One line later the same helper reports 10 again. Did somebody subtract 89?
 
-We can reproduce this with one executable, two processes and four observations of a counter. Start by deciding what each number in the log identifies.
+Here is a shortened log from the experiment we'll build. A **PID** is the number Linux uses to identify a process. We've chosen small example PIDs so you can follow them by eye.
+
+```text
+before  pid=4100  ticks=10
+child   pid=4101  ticks=99
+worker  pid=4101  ticks=10
+parent  pid=4100  ticks=10
+```
+
+Read only the lines numbered 4100. That process starts and finishes with 10. Now read only 4101. Its value changes from 99 to 10. The labels `child` and `worker` name stages in a single process. We'll work out how that process got a fresh counter and why 4100 kept its original one.
 
 ## Run one file twice
 
-A **program** is a set of instructions and data that can be loaded for execution. A **process** is a running instance with an address space, open files, credentials and at least one thread while it is executing. Start two copies of the same utility in a Linux Bash session.
+Start with three things you can count separately.
+
+- A **program** is a set of instructions and data. The executable file for `sleep` contains a program that waits for a specified time.
+- A **process** is an instance of a program in execution. It has its own view of memory (its address space), open files and access permissions.
+- A **thread** is a sequence of execution inside a process. A process can have several threads doing different jobs.
+
+In a Linux Bash terminal, paste the next block all at once. The two timers last only two seconds. Each `&` lets the shell continue immediately, and `$!` gives us the PID of the background job we just started.
 
 ```bash
 sleep 2 & first=$!
@@ -22,31 +37,73 @@ grep -E '^(State|Pid|PPid|Threads|VmRSS):' "/proc/$first/status"
 wait "$first" "$second"
 ```
 
-Expect the same executable path, different process IDs and the same parent shell. The observations must happen before the timers expire. In [the status file](https://man7.org/linux/man-pages/man5/proc_pid_status.5.html), `VmRSS` estimates how much memory is resident. Some of those pages can be shared. Adding both numbers can count the same storage twice.
+Look at the first two columns of `ps`. A run might look like this.
 
-A PID identifies a process within a PID namespace and can be reused after the process is gone. When correlating long logs, keep a start time or a launch identifier as well.
+```text
+  PID  PPID STAT COMMAND
+ 4201  4200 S    sleep
+ 4202  4200 S    sleep
+```
+
+The two PIDs differ. The **parent PID** (PPID) is 4200 in both rows because the same shell started both jobs. The `readlink` command should print the same executable path twice. Count them up. One file, two processes, one parent shell.
+
+The directory `/proc/4201` in this example is a view of what Linux knows about process 4201. In [its status file](https://man7.org/linux/man-pages/man5/proc_pid_status.5.html), `Threads` counts threads and `VmRSS` estimates the amount of memory currently in RAM. If both processes use the same physical copy of a page, adding their two estimates counts that page twice.
+
+If you see a missing file under `/proc`, try again with `sleep 10` on both lines. The files disappear when the jobs have exited and been collected. A PID can later be reused within the same PID namespace, so record a start time too when following a process across long logs.
 
 ## What can run while both processes sleep?
 
-Each **thread** has its own execution position, register state and stack pointer. Threads in one process normally share an address space and file descriptor table. Linux represents each schedulable task with a `task_struct`. It refers to other structures including `mm_struct` for the address space, `files_struct` for descriptors and `cred` for credentials. This is how Linux distributes much of what textbooks call a process control block.
+The `S` above stands for interruptible sleep. While both timers count down, the shell can run `ps`. The **scheduler** is the part of the kernel that chooses which ready thread gets CPU time. When a timer expires, the waiting thread becomes eligible to run. It may still have to wait its turn.
 
-Look at the first character of `STAT`. An `S` means interruptible sleep, just what we expect from a timer wait. `R` covers both running and runnable tasks. `D` indicates uninterruptible sleep, often during I/O. `T` indicates a stopped task. We'll meet `Z` after a child exits.
+| First letter of `STAT` | What it tells you |
+| --- | --- |
+| `S` | Waiting in a sleep that a signal can interrupt |
+| `R` | Running on a CPU or ready to run |
+| `D` | In uninterruptible sleep, often waiting for I/O |
+| `T` | Stopped, for example by a job control signal |
+| `Z` | Finished, with termination information still waiting to be collected |
 
-A scheduler can switch between runnable threads by saving enough of the outgoing context to resume it later and restoring the incoming one. Switching between different address spaces also requires selecting the appropriate memory mappings. Two jobs can make progress over the same interval by taking turns on one CPU. That is **concurrency**. Simultaneous execution on different cores is an example of **parallelism**. The two rows in `ps` establish neither simultaneous execution nor a guarantee of timely service.
+To put one thread aside and resume another, Linux saves and restores execution state. Remember the program counter and registers from lesson 1 and the stack pointer from lesson 5. Each thread needs its own place to resume. Threads in one process normally share memory and the table of open file descriptors. A switch to a different address space also requires selecting the right memory mappings.
+
+Two jobs that take turns on one CPU can both make progress over an interval. That's **concurrency**. When they execute at the same instant on different cores, that's **parallelism**. Seeing two rows in `ps` tells you the jobs exist. You'd need timing evidence to show that they executed simultaneously.
+
+If you read kernel code, look for `task_struct`, the record for a schedulable task. It points to records for memory (`mm_struct`), open descriptors (`files_struct`) and credentials (`cred`). Together these hold much of the information textbooks group under **process control block**.
 
 ## Predict the first write
 
-In our single-threaded experiment, [`fork`](https://man7.org/linux/man-pages/man2/fork.2.html) returns twice on success. The parent gets the child's PID. The child gets zero. Both resume just after the call, so the return value tells each one which branch to take.
+Return to the wheel monitor. The parent, PID 4100, has a variable named `ticks` holding 10. It runs `pid_t child = fork();`. On success, [`fork`](https://man7.org/linux/man-pages/man2/fork.2.html) creates a child. Both processes continue just after that same call.
 
-Suppose a private writable page contains a counter initialized to 10. Linux can initially map the same physical frame A into both address spaces with writes protected. If the child writes while the page is still shared, a fault lets the kernel arrange a private writable copy. The child's store of 99 then changes frame B. This is **copy-on-write**.
+The confusing part is that `child` is a variable. Each process has its own copy of it.
+
+| Process | Its own PID from `getpid()` | Value returned by `fork()` | Does `if (child == 0)` run? |
+| --- | --- | --- | --- |
+| Parent | 4100 | 4101 | No. It waits for 4101. |
+| Child | 4101 | 0 | Yes. It sets `ticks` to 99. |
+
+**Zero tells the child which branch to take.** The child's own PID is still 4101. At the instant of the fork both processes see `ticks = 10`. Why can the child write 99 without changing the parent's 10?
+
+A **page** is a chunk of virtual memory. A **frame** is a chunk of physical RAM that can hold it. Trace the parent and child paths in the drawing twice, first before the write and then after it.
+
+1. At first, Linux can point both processes' private pages at frame A. Both see 10. Direct writes to that shared frame are blocked.
+2. The child tries to store 99. The CPU flags the protected write and transfers control to the kernel. This is a **page fault**. Here the kernel can handle it and let the program continue.
+3. If the page is still shared, Linux can copy its contents to frame B, give the child a writable mapping to B and let it retry the store. The child changes its copy to 99. The parent's path still ends at A, which holds 10.
+
+This is **copy-on-write**. Linux can postpone the cost of copying until a write makes it necessary.
 
 <Figure src="/images/os/08.webp" alt="After fork, parent and child both map frame A containing 10. After the child writes, the parent still maps A and the child maps frame B containing 99." width={1774} height={887} />
 
-A and B identify physical frames in this example. The counter can have the same virtual address in the parent and child while its contents differ. A log of those pointers cannot prove exactly when the kernel copied a page. Another write on that page might already have triggered a copy.
+Suppose `ticks` is 16 bytes from the start of the page. After the write, that same offset leads the parent to byte 16 in A and the child to byte 16 in B, counting from zero. The program can print the same virtual address in both processes while reading different values. Those addresses alone can't establish when the copy happened. An earlier write elsewhere on the page might have triggered it.
 
 ## Lab · Follow one PID through two visits to main
 
-Run this block on Linux with GCC, glibc and binutils. The child will execute the same file again with an extra argument. The argument selects the worker branch and prevents another fork. Before running it, predict which lines will share a PID and which will share a counter value.
+Use Linux with GCC, glibc and binutils. On the first pass, ignore the address fields and the code that handles errors. Follow just these lines.
+
+1. `static int ticks = 10;` gives each fresh program image its starting value. A **program image** is the code and data set up in the process for this run.
+2. `./probe` has one command-line word, so `argc` is 1. The program skips the worker branch, prints `before` and calls `fork()`.
+3. The child writes 99, prints `child` and calls `execl`. On success, Linux replaces the child's program image with a fresh one from the same file. The child's PID stays the same.
+4. This time the argument list is `probe worker`. Now `argc` is 2 and `argv[1]` is `worker`. The program enters the first branch, prints `worker` and returns 7 before it reaches `fork()` again.
+
+Before running the block, predict the worker's `ticks`. Which line in the program supplies that value?
 
 ```bash
 (
@@ -101,40 +158,62 @@ int main(int argc, char **argv) {
 C
 gcc -Wall -Wextra -O0 -g -fPIE -pie probe.c -o probe
 ./probe
+printf 'parent returned %d\n' "$?"
 readelf -hW probe | grep -E 'Type:|Entry point'
 readelf -lW probe | grep -E 'LOAD|INTERP|interpreter'
 nm -n probe | grep -E ' (_start|main)$'
 )
 ```
 
-Label the two PIDs P and C. On a successful run, the four reports follow this order.
+Match your PID numbers to the example. Read down the last column to explain each line.
 
-| Report | PID | Ticks | Why |
+| Report | Example PID | Ticks | Where the value came from |
 | --- | --- | --- | --- |
-| before | P | 10 | Initial data from the executable |
-| child | C | 99 | Private write in the child |
-| worker | C | 10 | Freshly initialized program image |
-| parent | P | 10 | Parent's original private value |
+| before | 4100 | 10 | The program started with the value from the file. |
+| child | 4101 | 99 | The child inherited 10 and wrote 99 into its own memory. |
+| worker | 4101 | 10 | The new image started with its own initialized data. |
+| parent | 4100 | 10 | The parent kept its original data while it waited. |
 
-`fflush` sends each line out of the C library buffer before the next transition. Otherwise a buffered line might be duplicated by `fork` or lost when the process replaces its image.
+There are **two different reasons for seeing 10** at the end. The worker has a new variable initialized to 10. The parent still has the old variable that always held 10. Nobody subtracted 89.
 
-## Find the first instruction of the new image
+On success, [`execl` replaces the image](https://man7.org/linux/man-pages/man2/execve.2.html) including the old code, stack and data. It never returns to `perror("execl")`. If you see that error, the replacement failed. The child then calls `_exit(127)`.
 
-The `execl` library call ultimately asks Linux to [execute a new image](https://man7.org/linux/man-pages/man2/execve.2.html). Success preserves the PID and replaces the old code, stack and data. Execution never comes back to the next line of the old program. Open descriptors generally survive unless marked close-on-exec, which explains how the worker can still write to the same terminal.
+Why do the lines still appear in the same terminal? Open file descriptors generally survive the replacement unless marked close-on-exec. The C library's output buffer lives in memory, though. `fflush(stdout)` sends the pending text out before a fork could duplicate it or a replacement could discard it.
 
-Read the last three commands alongside the worker's two hexadecimal numbers.
+## Why the shell sees zero when the worker returns seven
 
-1. The ELF `PT_LOAD` entries describe segments to map. Linux can bring pages into memory on demand. A mapping alone says little about which bytes are resident.
-2. For this dynamically linked build, `PT_INTERP` names the interpreter. Linux starts that interpreter first. It prepares shared libraries and relocations before transferring control to the executable's entry point.
-3. The kernel supplies an [auxiliary vector](https://man7.org/linux/man-pages/man3/getauxval.3.html) at startup. `AT_BASE` gives the interpreter's base address. `AT_ENTRY` gives the executable's runtime entry address. Subtract the entry value shown by `readelf -hW` from `AT_ENTRY` to obtain the executable's load bias. With address randomization enabled, that difference can change between runs.
+Find these two lines near the end of the output.
 
-Compare `_start` with `main` in the symbol list. On this build the ELF entry corresponds to `_start`. Startup code and the C runtime prepare the call to `main`. That is how the same PID can arrive at a second `main` with a fresh counter.
+```text
+exit=7
+parent returned 0
+```
 
-## Collect the result
+Follow the result one step at a time.
 
-The worker exits with seven. Until a parent collects the termination information, an exited child can remain visible as a **zombie** (`Z`). Its user code has finished. The kernel retains enough information to report how it ended.
+1. **Worker to parent.** The worker finishes with `return 7;`. Until its parent collects its termination information, the finished child can appear as a **zombie** (`Z`). Its code has stopped running.
+2. **Inside the parent.** [`waitpid`](https://man7.org/linux/man-pages/man2/waitpid.2.html) waits for this particular child. That is why the parent prints last. The status packs several pieces of information into one integer. `WIFEXITED` checks for a normal exit. Then `WEXITSTATUS` extracts 7. If a signal terminated the worker instead, the parent checks `WIFSIGNALED` and prints the signal number.
+3. **Parent to shell.** The parent asks whether it got the expected 7. It did, so it returns 0 to report success. Bash reads that second result through `$?`.
 
-[`waitpid`](https://man7.org/linux/man-pages/man2/waitpid.2.html) lets the parent collect that information for one particular child. The status is encoded. Check `WIFEXITED` before reading `WEXITSTATUS`. Our parent prints `exit=7` and returns zero to the shell because the experiment succeeded. There are two exit codes here, one for each parent-child relationship.
+## A closer look at where the worker starts
+
+If you're tracing a restart, you may want to know which instruction runs first. The last three commands connect the file layout from lesson 7 to the running worker. Here are the relevant values from one Linux run. Your addresses can differ.
+
+```text
+worker output      entry=0x5621f6a341a0 base=0x7df6d0635000
+readelf -hW        Entry point address: 0x11a0
+nm -n              00000000000011a0 T _start
+                   00000000000012e3 T main
+```
+
+First match the `0x11a0` in the file header with `_start`. The address for `main` is different. For this dynamically linked executable, Linux starts the interpreter named by `PT_INTERP` first. The interpreter prepares shared libraries and relocations before transferring control to the executable's entry point, `_start`. Startup code and the C runtime then call `main`.
+
+The `LOAD` entries from `readelf -lW` describe the segments to map. Linux can bring their pages into RAM as needed. To find where the executable landed, use the startup information Linux passes in the [auxiliary vector](https://man7.org/linux/man-pages/man3/getauxval.3.html).
+
+- `AT_ENTRY` is the runtime entry address of the executable. Subtract the file's entry value to get the adjustment applied to its addresses, called the **load bias**. Here, `0x5621f6a341a0 − 0x11a0 = 0x5621f6a33000`.
+- `AT_BASE` is the base address of the **interpreter**. It belongs to a different file, which explains why `0x7df6d0635000` differs from the result above.
+
+Address randomization can change these numbers on the next launch. A change of address is incidental to the counter mystery. The new image initializes `ticks` even if Linux happens to choose the same address again.
 
 ## Decide what a restart can recover
 
@@ -154,6 +233,25 @@ A newly initialized counter tells you about software state. It cannot tell you w
 
 ## Check your understanding
 
-**Which operation explains a new PID with the same counter value?** Immediately after a successful `fork`, the child has its own PID and inherits the initial value.
+Try each question before opening the explanation.
 
-**Which operation explains the same PID with a reset counter?** Successful execution of the new image initializes the data again. The parent learns the eventual outcome through `waitpid`. To establish what happened outside the process, it needs separate evidence from the device.
+<details>
+<summary>Suppose you change only the initializer to `ticks = 42`. What four values will appear?</summary>
+
+Expect 42, 99, 42, 42. The child still writes 99. The worker starts over with 42. The parent has kept 42 the whole time.
+
+</details>
+
+<details>
+<summary>What if you move `report("parent")` to just before the `waitpid` loop?</summary>
+
+The parent still reads 10 with the original initializer. Its line could now appear before the child's line. Waiting controls the order in this example. The private mappings explain the values.
+
+</details>
+
+<details>
+<summary>If the worker returns 9 and the parent still expects 7, what does the shell see?</summary>
+
+The parent prints `exit=9`. Its comparison fails, so it returns 1 to Bash. The next line reads `parent returned 1` in an ordinary interactive shell.
+
+</details>

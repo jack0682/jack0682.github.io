@@ -5,24 +5,47 @@ date: 2026-12-08
 summary: "Swap two registers on a single clock edge, then use the same idea to catch a bug that makes an encoder report zero motion."
 ---
 
-A wheel encoder reports 103 ticks. At the next sample it reports 108. The wheel has moved five ticks, yet this code reports zero every time.
+A wheel encoder counts small steps of rotation. Each step is a **tick**. In this lesson the counter goes up by one for each tick forward and down by one for each tick backward. The difference between two readings tells us the **net change** in position. Forward and backward steps can cancel.
+
+Suppose the last reading was 103 and the new one is 108. We expect `108 − 103 = 5` ticks of motion. This code gives us zero.
 
 ```python
 previous = current
 delta = current - previous
 ```
 
-The subtraction works perfectly. The first line has destroyed one of its inputs. To measure motion we need both a place to keep the old count and a rule for **when the new count replaces it**. A CPU designer faces the same problem when connecting the output of one calculation to the input of the next.
+Read each assignment from right to left. Python evaluates the expression on the right, then stores the result under the name on the left. Trace the two lines one at a time.
+
+| Point in the program | `previous` | `current` | `delta` |
+| --- | ---: | ---: | --- |
+| Just before the first line | 103 | 108 | Unknown |
+| After `previous = current` | 108 | 108 | Unknown |
+| After the subtraction | 108 | 108 | 108 − 108 = 0 |
+
+The first line overwrote the only copy of 103. Swap the lines and the subtraction sees both readings.
+
+```python
+delta = current - previous
+previous = current
+```
+
+Now `delta` holds 5 and `previous` holds 108, ready for the next sample. The key decision was **when to replace the old value**. Hardware designers face the same decision when one calculation feeds the next.
 
 ## Can two registers swap in one step?
 
-Suppose register A holds 3 and register B holds 5. Connect B's output to A's input, and A's output to B's input. Both registers sample their inputs on the rising edge of the same clock.
+A **register** is a small storage location in a processor. Our model registers have an input for the next value and an output for the value they currently hold. A clock signal alternates between low and high. Each transition from low to high is a **rising edge**, the instant our registers sample their inputs.
+
+Suppose register A holds 3 and register B holds 5. Connect B's output to A's input, and A's output to B's input. Give both registers the same clock.
 
 Before the edge, A already has 5 waiting at its input. Its output still reads 3. B has 3 waiting at its input and still reads 5 at its output. Each register samples the other register's **old** value. After a short propagation delay, A reads 5 and B reads 3.
 
 <Figure src="/images/os/02.webp" alt="At the same rising edge, A changes from 3 to 5 and B changes from 5 to 3." width={1774} height={887} />
 
-Try to reproduce that result with two ordinary statements.
+Read the figure from left to right as time passes. The dashed line marks a single shared edge. Follow the 3 from A on the left to B on the right, then do the same for the 5. The figure shows the values on either side of the update and leaves out the tiny physical delay.
+
+Leave the wires connected for one more rising edge. A now sees 3 waiting at its input and B sees 5. The pair goes straight back to its starting state.
+
+Try to reproduce the first swap with two ordinary assignments.
 
 ```python
 a, b = 3, 5
@@ -30,11 +53,13 @@ a = b
 b = a
 ```
 
-You get two fives. The second statement sees the updated `a`. In Python, `a, b = b, a` captures the intended behavior because the interpreter evaluates both expressions on the right before assigning either result. This models the state change. It says nothing about how many machine instructions Python executes.
+You get two fives. The line `a = b` puts 5 into `a`. When `b = a` runs, the 3 is already gone. In Python, `a, b = b, a` captures the intended behavior because the interpreter evaluates both expressions on the right before assigning either result. This models the state change. It says nothing about how many machine instructions Python executes.
 
 ## Where one bit persists
 
-A digital circuit assigns ranges of voltages to logical zero and one. Between those ranges an input may have no guaranteed interpretation. Within the valid ranges, a **combinational circuit** such as an adder settles to an output determined by its current inputs. Feed it 3 and 5 today or tomorrow and it will settle to 8 either way. Ask what it added last time and there is no input that can tell you.
+How does the output keep showing 3 when the input already says 5? Start with one bit, a value that can be either zero or one.
+
+A digital circuit assigns ranges of voltages to logical zero and one. Between those ranges an input may have no guaranteed interpretation. A **logic gate** is a circuit that applies a rule to input bits to produce an output bit. Connect gates to make an adder and you have an example of **combinational logic**. Once the inputs settle, the output depends entirely on those inputs. Give the adder 3 and 5 and it produces 8. It has no way to tell you what it added last time.
 
 One way to remember is to feed two NOR gates' outputs back into each other's inputs. A NOR gate produces a one only when both inputs are zero. In this **SR latch**, the external inputs set and reset a bit called `Q`.
 
@@ -45,11 +70,15 @@ One way to remember is to feed two NOR gates' outputs back into each other's inp
 | 0 | 0 | Holds its previous value |
 | 1 | 1 | Both gate outputs go low. Avoid this combination. |
 
-The third row is the interesting one. If one gate outputs a one, it forces the other to output zero. That zero lets the first keep its one. Either gate can play the first role. The same two external zeros can therefore sustain two different states, depending on the last set or reset pulse. Releasing both inputs together from the forbidden row can leave the result uncertain.
+Trace two histories. Start in the first row, then release Set. The inputs become `0, 0` and Q stays at 1. Start in the second row and release Reset. The inputs again become `0, 0`, yet Q stays at 0.
 
-A **D latch** follows a data input while enabled and holds the last value when the enable closes. A **rising-edge D flip-flop** samples at a low-to-high clock transition. With `Q = 0`, raising D to 1 while the clock stays low leaves Q at 0. That separation between the waiting input and the visible output makes our swap possible.
+The feedback explains how this works. A one at either gate's output forces the other gate to output zero. That zero lets the first gate keep producing a one. Either gate can play the first role. Releasing both inputs together from the forbidden last row can leave the result uncertain.
 
-A bank of flip-flops can store a word. A real register file can use specialized storage cells. Farther from the execution units, caches commonly use SRAM, main memory uses DRAM that needs periodic refresh, and an SSD can keep a file in flash memory with power off.
+A **D latch** gives us a single data input, D. While the latch is enabled, its output Q follows D. When the enable closes, Q holds the last value. A **rising-edge D flip-flop** samples D at the rising clock edge.
+
+Imagine Q starts at 0. While the clock stays low, D rises to 1 and then returns to 0 well before the next rising edge. The flip-flop's output stays at 0 throughout. Repeat the experiment and keep D at 1 through the edge. This time Q becomes 1 shortly after the edge. That separation between the waiting input and the visible output makes our swap possible.
+
+Give 32 flip-flops the same clock and they can capture a 32-bit value together. A CPU's collection of registers, called its **register file**, can also use specialized storage cells. Farther from the execution units, caches commonly use static RAM (SRAM), main memory uses dynamic RAM (DRAM) that needs periodic refresh, and an SSD can keep a file in flash memory with power off.
 
 ## How much time does a calculation get?
 
@@ -61,13 +90,28 @@ Imagine a register launches new data at one rising edge. The next register must 
 | Slowest route through the logic | 200 ps |
 | Required stability before capture, or setup time | 50 ps |
 
-The total is 300 picoseconds. A 3 GHz clock has a period of about 333 picoseconds, leaving roughly 33 picoseconds in this simplified example. Clock arrival differences, jitter and design margins can consume that slack. Another check covers **hold time**. The old input must stay stable long enough after capture. Slowing the clock can help a long calculation meet setup time while leaving a short path's hold problem intact.
+The path needs `50 + 200 + 50 = 300` picoseconds. A picosecond (ps) is one trillionth of a second. A clock running at 3 GHz gives us three billion cycles each second. Divide the available time by the number of cycles.
+
+```text
+1,000,000,000,000 ps / 3,000,000,000 cycles ≈ 333 ps per cycle
+333 ps − 300 ps ≈ 33 ps left over
+```
+
+That remaining time is called **slack**. Variation in the clock period or in when the clock reaches each register can eat into it.
+
+There is also a requirement just **after** the edge. The input must stay stable for a short interval called the **hold time**. If a register needs 20 ps of hold time and fresh data reaches it after only 15 ps, the data changes 5 ps too early. Moving the *next* clock edge farther away leaves that problem at the *current* edge unchanged.
 
 The [Computation Structures notes on sequential logic](https://computationstructures.org/notes/sequential_logic/notes.html) derive both constraints. Violations can lead to a wrong captured bit or a temporarily unsettled output called metastability.
 
 ## Lab · Keep the last two readings
 
-Run this with Python 3 in a Linux shell. Predict the first row where the two models disagree.
+Run the block below in a Linux shell with Python 3. Each trip through the loop stands for one sensor reading. Both models start at 100.
+
+- `recent, older = sample, recent` takes a snapshot of the new sample and the old `recent` before updating either name.
+- `a = sample` followed by `b = a` updates one name at a time.
+- The numbers after the colons in the print statement set column widths so the values line up.
+
+Predict the row for the first sample, 103. Which name still holds 100 by the time we subtract?
 
 ```bash
 python3 - <<'PY'
@@ -82,18 +126,42 @@ for sample in [103, 108, 108, 106]:
 PY
 ```
 
-The two-register model produces `3, 5, 0, -2`. The last column stays at zero. The third sample is a particularly poor test in isolation because the broken version happens to get it right. A good test sequence includes a change, a pause and a reversal.
+You should see these four rows.
 
-The same review works for a controller's integral term. Start with the saved integral, add the current error multiplied by the elapsed time, then retain the new integral for the next invocation. Recreating the accumulator at zero inside every callback erases the history the calculation depends on.
+```text
+in  recent older delta  overwritten
+103    103   100     3            0
+108    108   103     5            0
+108    108   108     0            0
+106    106   108    -2            0
+```
+
+On the first row, `older` keeps 100 while both `a` and `b` become 103. On the second, `older` holds the 103 from the first row, so we recover the missing five ticks. On the third row, both models report zero. The wheel might have stayed still, or it might have moved one tick forward and one back (`108 → 109 → 108`). The two readings alone can't distinguish these cases. The last row shows net movement in reverse. The count fell from 108 to 106, giving `106 − 108 = −2`.
+
+A controller can lose history in exactly the same way. Its **integral term** accumulates the error over time. Suppose the error stays at 2 degrees and the controller runs every 0.01 seconds. Each update should add `2 × 0.01 = 0.02` degree-seconds. Starting from zero, the total should reach 0.04 after two updates. Reset the accumulator inside every call and the reading sticks at 0.02.
 
 ## What the operating system must preserve
 
-A 1 kHz control loop has a nominal millisecond between samples. At a steady 3 GHz that interval spans three million clock cycles. A thread may spend part of that time waiting for input or waiting to run. Even while it runs, instructions can overlap or stall. Clock frequency alone gives no guarantee about the callback's deadline.
+The encoder counts wheel motion. A control loop takes samples. The CPU clock sets the pace for circuit updates. These three counts measure different things.
 
-When Linux switches threads, it preserves enough execution state to resume the interrupted work, including the relevant registers, stack pointer and instruction position. The **program counter** tracks where execution continues. A branch can redirect it. The clock only coordinates when circuit state changes.
+A 1 kHz control loop takes 1,000 samples per second, ideally one every millisecond. At a steady 3 GHz that interval spans `3,000,000,000 / 1,000 = 3,000,000` clock cycles. A **thread**, one sequence of work that Linux can schedule, may spend part of that time waiting for input or waiting to run. Even while it runs, instructions can overlap or stall. Clock frequency alone gives no guarantee about the deadline.
+
+Imagine Linux pauses our thread just before the subtraction so another thread can run. The new thread can use the very registers that held 103 and 108. To let the first thread resume, Linux preserves the relevant register values and the information needed to pick up execution. That includes the **stack pointer**, which locates the current stack, and the **program counter**, which identifies the instruction position. A branch can redirect execution by changing the program counter.
 
 ## Check your understanding
 
-**A register's input changes twice between rising edges. What survives?** The value stable around the next sampling edge, assuming the timing requirements hold. Shorter pulses can escape observation.
+Try each question before opening the explanation.
 
-**Would saving only the program counter let a thread resume the subtraction?** The instruction position identifies what to do. The saved operands, or the state needed to retrieve them, determine which two counts to subtract.
+<details>
+<summary>A register's input changes twice between rising edges. What survives?</summary>
+
+The value stable around the sampling edge. If the input goes from 0 to 1 and back to 0 entirely between edges, both samples are 0. The register has no record of that pulse.
+
+</details>
+
+<details>
+<summary>Would saving only the program counter let a thread resume the subtraction?</summary>
+
+No. It would tell the CPU where to find the subtraction instruction. If another thread had replaced 103 with 108, running that instruction would give zero again. The original operands or the state needed to retrieve them must survive too.
+
+</details>

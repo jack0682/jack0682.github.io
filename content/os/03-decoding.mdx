@@ -5,13 +5,15 @@ date: 2026-12-09
 summary: "Decode two RISC-V instructions by hand, trace the bit that switches addition to subtraction, and check which machine can run a Linux binary."
 ---
 
-A simulator has stopped with 3 in register `x1` and 5 in `x2`. Its next instruction is `0x002081B3`. After one step, `x3` contains 8.
+Imagine pausing a program that simulates a CPU. It shows 3 in register `x1` and 5 in `x2`. Its next instruction is `0x002081B3`. After one step, `x3` contains 8.
 
 Repeat the experiment from the same state with `0x402081B3`. This time `x3` contains `0xFFFFFFFE`. Only one bit in the instruction changed. Why does the result suddenly contain thirty-one ones?
 
 ## Give the bits a context
 
-The byte `01000001` could represent the number 65, the ASCII letter A or a mask with two bits set. The machine needs a rule for interpreting the bits it fetches as an instruction. For this experiment the rule comes from **RV32I**, the base 32-bit integer instruction set of RISC-V.
+First, a quick way to read the numbers. In binary, each place is worth twice as much as the one to its right. The rightmost four places are worth 8, 4, 2 and 1. A one means include that place's value. For example, `1011` means `8 + 2 + 1 = 11`.
+
+Eight bits make a byte. The byte `01000001` has ones in the 64 and 1 places. It could represent the number 65, the ASCII letter A or a pattern selecting those two bits. To read bits as an instruction, we need a specific set of rules. For this experiment we use **RV32I**, the base 32-bit integer instruction set of RISC-V.
 
 An **instruction set architecture** (ISA) specifies what software can observe, including registers, instruction encodings and how instructions change state. A **microarchitecture** implements those rules. Two processors can agree on the result of each addition while using different pipelines, caches and numbers of arithmetic units.
 
@@ -19,7 +21,37 @@ We will use the [RV32I specification](https://docs.riscv.org/reference/isa/v2026
 
 ## Take the word apart from the right
 
-Number the bits from 0 at the right to 31 at the left. Start with the low seven bits of `0x002081B3`. Masking with `0x7F` leaves `0x33`. That **opcode** tells us to look for a register-to-register operation. We now know how to read the other fields.
+The prefix `0x` marks a **hexadecimal** number. Hex uses sixteen digits, with A through F standing for 10 through 15. Each digit fits exactly four bits. For example, B means 11, or `1011`, and 3 means `0011`. Put them together and `0xB3` becomes `10110011`.
+
+Eight hex digits give us the 32 bits of one instruction word here. Expand the whole instruction the same way. The spaces here separate digits to make them easy to check.
+
+```text
+0x002081B3 = 0000 0000 0010 0000 1000 0001 1011 0011
+```
+
+Number the bits from 0 at the far right to 31 at the far left. A **field** is a group of bits that the instruction set assigns a particular job. Read `6–0` as “from bit 6 down through bit 0.” That gives seven bits because we count both ends.
+
+### Find the instruction family
+
+The low seven bits hold the **opcode**, which tells us how to read the rest. The final byte is `10110011`. Cover its leftmost bit and the seven remaining bits are `0110011`.
+
+Code can do this with a **mask**, a pattern of ones where we want to keep bits and zeros elsewhere. Bitwise AND, written `&`, keeps a one only where both inputs have a one. The mask `0x7F` ends in `01111111` and has zeros everywhere above it.
+
+```text
+0xB3 & 0x7F = 0x33
+```
+
+The full instruction gives the same result. Pad the seven bits with a zero on the left and group them into `0011 0011` to see where the two 3s come from. Opcode `0x33` identifies a family of operations that read two registers and write a register.
+
+### Find the destination
+
+The destination register number, `rd`, occupies bits 11 through 7. Look back at the last twelve bits, `0001 1011 0011`. The last seven belong to the opcode. Cover those with a finger and the five left over are `00011`. Here is how to get the same answer in code.
+
+1. Shift the instruction right by seven places. `0x002081B3 >> 7` gives `0x4103`. The opcode falls away and the original bit 7 moves to position 0.
+2. Keep the five rightmost bits. The mask `0x1F` has five ones, so `0x4103 & 0x1F` gives `00011` in binary.
+3. Add the place values. `00011` means `2 + 1 = 3`. The destination is register `x3`.
+
+Apply the same shift and mask to each field, changing the starting bit and width as needed. The two source registers are `rs1` and `rs2`. The two function fields help choose the operation.
 
 | Bits | Field | Binary | Meaning here |
 | --- | --- | --- | --- |
@@ -30,27 +62,33 @@ Number the bits from 0 at the right to 31 at the left. Start with the low seven 
 | 24–20 | rs2 | `00010` | Read register x2 |
 | 31–25 | funct7 | `0000000` | With funct3 above, select ADD |
 
-Read the result aloud as `add x3, x1, x2`. The source field `00001` names register 1. In today's experiment that register **holds 3**. Run the same instruction with 100 in `x1` and the answer becomes 105. No instruction bit needs to change.
+Read the result aloud as `add x3, x1, x2`. This RISC-V assembly instruction puts the destination first, so this means “add the contents of x1 and x2, then put the sum in x3.” The field `00001` names register 1. In this experiment that register **holds 3**. We get `3 + 5 = 8`. Run the same instruction with 100 in `x1` and the answer becomes 105. Every bit of the instruction stays the same.
 
-An **immediate** works differently. In `addi x3, x1, 5` the instruction carries the constant 5. Changing `x2` now has no effect. In `lw x3, 0(x1)` the immediate zero is an address offset. The processor adds it to the value in `x1` and reads a word there, assuming a valid, suitably aligned mapping. The store `sw x3, 0(x1)` writes the word in `x3` to that location.
+An **immediate** is a constant carried inside the instruction. In `addi x3, x1, 5` the final 5 is the number to add. Changing `x2` now has no effect.
+
+For a memory example, change `x1` to hold a valid address, say `0x1000`. In `lw x3, 0(x1)`, read `0(x1)` as “start at the address in x1 and move zero bytes.” The load reads a four-byte word at `0x1000` into `x3`. The store `sw x3, 0(x1)` sends the contents of `x3` in the opposite direction, back to that location. Assume the process has permission for both operations.
 
 ## Follow bit 30 into the arithmetic
 
-Exclusive OR highlights the places where two words disagree.
+Return to our original inputs, `x1 = 3` and `x2 = 5`. Exclusive OR (XOR) gives a one wherever its two input bits differ. Applying it to the instructions highlights exactly what changed.
 
 ```text
 0x002081B3 XOR 0x402081B3 = 0x40000000
 ```
 
-Bit 30 belongs to `funct7`. Setting it changes that field from `0000000` to `0100000`. With our opcode and `funct3` fixed, the [RISC-V encoding table](https://raw.githubusercontent.com/riscv/riscv-opcodes/master/extensions/rv_i) selects SUB. The source and destination registers stay the same. Bit 30 alone would tell us very little about an arbitrary instruction.
+The leading hex digit 4 expands to `0100`. Those four positions are bits 31, 30, 29 and 28, so the only one sits at **bit 30**. The figure zooms in on the seven leftmost bits of each instruction. Start at bit 31 on the left and compare the second box in each row.
 
 <Figure src="/images/os/03.webp" alt="The seven funct7 bits read 0000000 for ADD and 0100000 for SUB. Only bit 30 differs." width={1774} height={887} />
 
-How could a processor make this choice without running another program to interpret the first? A **decoder** can use gates to recognize each relevant bit pattern. For a toy two-bit selector, the AND of the inverted high bit and the unchanged low bit is true only for `01`. More gates can test the remaining fields. The outputs are control signals.
+That single change takes `funct7` from `0000000` to `0100000`. With opcode `0x33` and `funct3` fixed at `000`, the [RISC-V encoding table](https://raw.githubusercontent.com/riscv/riscv-opcodes/master/extensions/rv_i) selects SUB. The register numbers stay the same, so `sub x3, x1, x2` asks for `3 − 5`. In a different instruction family bit 30 can have a different job.
 
-A **multiplexer** uses a control signal to choose between inputs. Imagine it offers the adder either the second operand or its bitwise inverse. For subtraction the circuit selects the inverse and sets the adder's incoming carry to one. That implements two's-complement subtraction using the same adder.
+How does hardware recognize a pattern? A **decoder** uses logic gates to produce control signals. Suppose a tiny decoder should recognize just `01`. Invert the first bit, turning 0 into 1, then AND it with the second bit. Only `01` makes both inputs to that AND gate equal to one. A larger decoder can test the opcode and function fields in the same way.
 
-Try it with eight bits first.
+A **multiplexer** is a switch controlled by a signal. Imagine a switch feeding the second input of an adder. For ADD, it passes 5 through unchanged. For SUB, it passes the inverse of 5, with every zero and one exchanged. The circuit also sets the adder's incoming carry to one, adding one extra unit to the sum.
+
+## Why subtraction gives so many ones
+
+Try this with eight bits first. The value 5 is `00000101`. Flipping all eight bits gives `11111010`, worth `255 − 5 = 250`. Add one and we have 251, exactly `256 − 5`. Now add the first operand, 3.
 
 ```text
   00000011    3
@@ -60,13 +98,21 @@ Try it with eight bits first.
   11111110    low eight bits of -2
 ```
 
-With 32 bits the result is `0xFFFFFFFE`. Read it as a signed two's-complement integer and it means −2. Read it as an unsigned integer and it means 4,294,967,294. A dashboard that treats a signed delta as unsigned can turn a two-tick reversal into an apparent jump of more than four billion ticks.
+The sum is `3 + 251 = 254`. An eight-bit counter wraps back to zero at 256, so 254 is two steps below zero. In **two's complement**, a signed representation of integers, a leading one means we subtract 256 from the unsigned eight-bit value. Here `254 − 256 = −2`.
 
-The path carrying values through registers, selectors and arithmetic units is the **datapath**. Control also determines where to fetch next. For `beq x1, x2, equal` a comparison selects the branch target when the two values match. Otherwise execution continues at the following instruction.
+For 32 bits the wrap point is `2³² = 4,294,967,296`. Two steps below it is `4,294,967,294`, or `0xFFFFFFFE`. Each F contributes four ones, and E contributes `1110`. Count them and you get `7 × 4 + 3 = 31` ones.
+
+Both readings of the result matter. A dashboard expecting an unsigned number can display 4,294,967,294 for a signed wheel movement of −2 ticks. The arithmetic succeeded. The error is in how the dashboard interprets the result.
+
+The path carrying values through registers, selectors and arithmetic units is the **datapath**. Control also determines where to fetch next. Read `beq x1, x2, equal` as “branch if equal.” If the register values match, the CPU jumps to the instruction labeled `equal`. With 3 and 5, they differ, so execution continues at the following instruction.
 
 ## Lab · Build a decoder with a deliberate limit
 
-This Python 3 program reads instruction words as data. You can run it on a normal Linux laptop without a RISC-V processor.
+This Python 3 program reads instruction words as data. You can run it on a Linux laptop without a RISC-V processor.
+
+In `field(low, width)`, `low` tells us how far to shift right. The expression `1 << width` shifts a one left by the requested number of places. With width 5 that gives `100000` in binary. Subtract one and we get `11111`, the five-bit mask we used for `rd`.
+
+The table named `ops` pairs each `(funct7, funct3)` with an operation. The pattern `0100000` in the figure has its one in the 32 place, so look for 32 in the first position of a pair. Predict which entry matches the second instruction. Then check whether the final word, ending in `93`, will pass the opcode test.
 
 ```bash
 python3 - <<'PY'
@@ -90,7 +136,20 @@ for word in (0x002081B3, 0x402081B3, 0x0020F1B3,
 PY
 ```
 
-The first five lines report ADD, SUB, AND, OR and XOR with the same registers. The last word encodes the valid `addi` example above. Our decoder refuses it because the opcode differs. This distinction matters when a debugging tool fails to recognize an instruction.
+Expect these six lines. The print command shows eight hex digits per word and leaves off the `0x` prefix.
+
+```text
+002081B3 ADD x3, x1, x2
+402081B3 SUB x3, x1, x2
+0020F1B3 AND x3, x1, x2
+0020E1B3 OR x3, x1, x2
+0020C1B3 XOR x3, x1, x2
+00508193 outside this opcode family
+```
+
+The second word matches `(32, 0)`. The next three change `funct3` to select AND, OR and XOR. For each pair of bits, AND requires both to be one, OR requires at least one, and XOR requires exactly one.
+
+For the final word, `0x93 & 0x7F = 0x13`. Our decoder only accepts `0x33`. This last word actually encodes the valid `addi` example above. An unfamiliar instruction may simply be outside a tool's coverage.
 
 ## Check the deployment target
 
@@ -102,10 +161,24 @@ file /bin/ls
 readelf -h /bin/ls | grep Machine
 ```
 
-The machine field tells you the architecture family. A binary can still depend on an optional extension the processor lacks. An illegal instruction signal (`SIGILL`) can be a clue to investigate those requirements.
+On an x86-64 workstation, `uname` may print `x86_64`, `file` may identify an `x86-64` executable, and `readelf` may spell the same family `Advanced Micro Devices X86-64`. The first describes the running machine. The other two inspect the executable. To check a robot build before copying it, substitute its path for `/bin/ls` in both commands.
+
+Even a matching family can leave a question. A binary may require an optional instruction set extension the processor lacks. An illegal instruction signal (`SIGILL`) can be a clue to investigate that possibility.
 
 ## Check your understanding
 
-**What changes if you flip bit 7 in the original ADD?** The destination field changes from `00011` to `00010`. The processor reads the old `x2` and writes the sum back into `x2`.
+Try each question before opening the explanation.
 
-**Will an x86-64 executable run just because you put it in a container on Arm?** It needs an appropriate execution environment. Build an Arm version or provide emulation such as QEMU. [Docker's multi-platform guide](https://docs.docker.com/build/building/multi-platform/) describes both approaches.
+<details>
+<summary>What changes if you flip bit 7 in the original ADD?</summary>
+
+Bit 7 is the lowest bit of `rd`. Flipping it changes `00011` to `00010`, so the destination becomes `x2`. Both source fields are untouched. The processor reads the old 5 from `x2`, adds 3 and writes 8 back into `x2`. Register `x3` keeps its old value.
+
+</details>
+
+<details>
+<summary>Will an x86-64 executable run just because you put it in a container on Arm?</summary>
+
+No. A container can supply the program's files and libraries, but the Arm processor still expects Arm instructions. Build an Arm version or provide emulation such as QEMU to translate the instructions. [Docker's multi-platform guide](https://docs.docker.com/build/building/multi-platform/) describes both approaches.
+
+</details>

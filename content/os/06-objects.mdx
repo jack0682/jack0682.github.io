@@ -5,19 +5,29 @@ date: 2026-12-12
 summary: "Trace two encoder counters through one member function, transfer ownership of a third, and work out when a callback can still use its data."
 ---
 
-The left wheel has registered three ticks and the right wheel five. You call `left.add(2)`. Now both counters read five. Did the program accidentally start using one counter for both wheels?
+The left wheel has registered three ticks and the right wheel five. Two more pulses arrive from the left. The display now reads `left=5 right=5`. Are both wheels really at five, or did we accidentally wire both labels to the same counter?
 
-A value alone cannot answer that question. You need to know **which object** a call reached, **how long** that object remains alive and **who** is responsible for it. Each question has a different answer in C++.
+Wait for one more pulse on the right. If the counters are independent, the left value should stay at five while the right value becomes six. That's the first experiment we'll run. Then we'll follow a third counter as one part of the program hands responsibility for it to another.
 
 ## Two addresses, one operation
 
-A class defines a type. An object is an instance with storage and a lifetime. Even the `int` inside a counter is an object in its own right. Consider two distinct `Counter` instances named `left` and `right`. Before the update, their `ticks` members hold 3 and 5. Both can use the same machine code for `Counter::add`.
+A **class** describes a type of object. Our C++ class `Counter` specifies one integer named `ticks` and an operation named `add`. An **object** is one instance of that type with its own storage and a lifetime. Here `left` and `right` are two objects. Each contains its own little object of type `int`.
 
-Each arrow represents a separate call. Only one address is passed as the receiver at a time.
+Read `left.add(2)` from left to right. The part before the dot names the **receiver**, the object we want to change. The part after the dot names a member function, an operation defined for that type. The number in parentheses says how much to add. The longer name `Counter::add` identifies which class the function belongs to.
+
+The figure shows the starting counts. Trace just the top arrow first. Read `&left` as “the address of left.” Inside this ordinary member function, the pointer [`this`](https://eel.is/c++draft/expr.prim.this) holds that address. Now trace the lower arrow for a second call. The same instructions receive a different address.
 
 <Figure src="/images/os/06.webp" alt="Two possible calls to Counter::add. The receiver is either left with 3 ticks or right with 5 ticks." width={1774} height={887} />
 
-Inside an ordinary non-static member function, [`this`](https://eel.is/c++draft/expr.prim.this) points to the receiving object. To reason about the call, imagine a free function that takes a pointer and an increment.
+Imagine the left counter begins at byte address 1000 and the right at 1004. These example addresses assume four bytes per counter. In our simple layout the first field begins zero bytes from the start of the object. This distance is called the field's **offset**. The computer can find the integer to update by adding that offset to the address it receives.
+
+| Call | Address in `this` | Read, add and write back | Left | Right |
+| --- | --- | --- | --- | --- |
+| Initial state | — | — | 3 | 5 |
+| `left.add(2)` | 1000 | Read 3 at 1000 and write 5 there. | 5 | 5 |
+| `right.add(1)` | 1004 | Read 5 at 1004 and write 6 there. | 5 | 6 |
+
+To make the address visible in the source code, imagine writing an ordinary function that takes it explicitly.
 
 ```cpp
 void add_to(Counter* target, int delta) {
@@ -25,13 +35,15 @@ void add_to(Counter* target, int delta) {
 }
 ```
 
-Calling `add_to(&left, 2)` explains the effect of `left.add(2)` in this example. Replacing `&left` with `&right` changes the destination. The compiler knows the byte offset of `ticks` in our simple layout. It can add that offset to the object's address and update the integer there. For a first and only field at offset zero, the object and the field start at the same address.
+Here `Counter*` means “pointer to a counter.” The arrow in `target->ticks` means “follow the pointer and select the field called ticks.” The operator `+=` adds a value and stores the sum back in that same field. Calling `add_to(&left, 2)` would have the same effect here as `left.add(2)`.
 
-An array of a thousand such counters occupies `1000 * sizeof(Counter)` bytes. With a four-byte counter that's 4,000 bytes, including any padding in each element. The member function's instructions contribute zero bytes to that calculation. Compilers can still inline those instructions at several call sites.
+## Lab · Observe the moment the counts match
 
-## Lab · Move the owner and follow the address
+Use Bash on Linux with G++ and GNU Binutils. Keep the same shell for each step. The program logs the address and value of each counter twice. Its **constructor**, named `Counter`, prints `start` as it sets up the object. Its **destructor**, named `~Counter`, prints `end` during cleanup. The format `%p` prints an address and `%d` prints an integer.
 
-Run this in a Linux shell with G++ and GNU Binutils. Before running, predict which counter will be destroyed first and whether moving a smart pointer will cause a fourth constructor message.
+There's a third counter in this program. We create it with `std::make_unique<Counter>(0)`. This gives us a **smart pointer**, an object that stores an address and takes responsibility for cleaning up the counter. The name `owner` refers to the smart pointer. The name `observer` refers to a plain pointer that borrows the same address.
+
+Start by predicting just two lines. What should the program print immediately after each wheel update?
 
 ```bash
 work=$(mktemp -d) && cd "$work" || exit 1
@@ -58,6 +70,7 @@ void Counter::add(int delta) {
 int main() {
     Counter left{3}, right{5};
     left.add(2);
+    std::printf("left=%d right=%d\n", left.ticks, right.ticks);
     right.add(1);
     std::printf("left=%d right=%d\n", left.ticks, right.ticks);
     std::printf("size=%zu align=%zu\n", sizeof(Counter), alignof(Counter));
@@ -75,46 +88,100 @@ int main() {
 CPP
 g++ -std=c++17 -Wall -Wextra -g -O0 counters.cpp -o counters
 ./counters
+```
+
+The first two `start` lines identify the wheels by their initial values. Label their addresses A and B. Label the third address C. With those substitutions, one x86-64 run looks like this.
+
+```text
+start A 3
+start B 5
+left=5 right=5
+left=5 right=6
+size=4 align=4
+start C 0
+empty=1 same=1 ticks=8
+end   C 8
+inner scope finished
+end   B 6
+end   A 5
+```
+
+The first update gave us the ambiguous display from the opening. The second update separated the values again. We can now explain why. The second call went to B, so the write that changed five to six left A alone.
+
+## Follow the owner through the braces
+
+Go back to `start C 0`. Does the line `auto next = std::move(owner)` create a second copy of C? If `next` owned a new copy, would `observer == next.get()` still be true?
+
+1. `owner.get()` returns the address C. Storing it in `observer` lets us inspect the counter while it is alive.
+2. The opening brace starts a smaller **scope**, the region where the name `next` will exist. Here `auto` lets the compiler infer the type. Initializing `next` from `std::move(owner)` transfers responsibility for C to `next`. The old owner is now empty.
+3. `next->add(8)` changes the zero at C to eight. In the printout, `empty=1` means the test `!owner` was true. The test `observer == next.get()` also returned true, giving `same=1`. Both pointers still lead to C, so `observer->ticks` reads eight.
+4. The closing brace ends the scope of `next`. Its cleanup destroys C, producing `end C 8` **before** the program prints `inner scope finished`. The plain pointer `observer` still exists, but using it to read the old counter would now be invalid.
+5. At the end of `main`, the empty `owner` has no counter to clean up. The two local counters are destroyed in reverse construction order, B and then A.
+
+The third counter stayed at the same address throughout its lifetime. What changed was which smart pointer would destroy it. This distinction matters when a callback saves an address and uses it much later.
+
+## Count the bytes and find the shared code
+
+On the sample run, `sizeof(Counter)` returned four bytes. The value from `alignof(Counter)` means each counter must start at an address divisible by four. An array of a thousand such counters therefore occupies `1000 * 4` bytes, or 4,000 bytes. The size of an element includes any padding needed for the next element. Adding a field or introducing inheritance can change these measurements.
+
+Where did the instructions for `add` go? Look for the function by name with `nm`, then inspect its machine instructions with `objdump`. The `-C` option asks both tools to display readable C++ names. The second compilation uses `-O2` to simplify the instructions and `-c` to stop at an object file.
+
+```bash
 nm -C counters | grep 'Counter::add'
 g++ -std=c++17 -O2 -c counters.cpp -o counters.o
 objdump -dC counters.o | grep -A5 '<Counter::add(int)>:'
 ```
 
-Read the output in three passes.
-
-1. **Identity.** Find the two addresses printed with 3 and 5. The left update brings both values to five. The next update changes only the right counter, giving `left=5 right=6`.
-2. **Ownership.** The third constructor prints a zero. The line `empty=1 same=1 ticks=8` shows that `owner` is empty, `next` holds the original address, and the observer sees the update. Moving the owner constructed no new counter.
-3. **Destruction.** Match each end address to a start address. The counter holding eight goes first, before the message about the inner scope. Right goes next, then left. The observer must never be dereferenced after the inner scope ends.
-
-On x86-64 Linux you may see an addition into memory at `(%rdi)` in the optimized function. Here `RDI` carries the receiver address and `ESI` carries the increment. The printed size and alignment describe your build. Adding a field or introducing inheritance can change them.
+Look for one entry labeled `T Counter::add(int)`. The `T` identifies code. On x86-64 Linux you might see `add %esi,(%rdi)`. Read the operands in this assembly syntax from source to destination. The increment is in `ESI`. The parentheses mean to use the memory at the address in `RDI`. That's our receiver pointer again. The same instruction works for A and B. A compiler can also inline the instructions at several call sites without increasing the size of each object.
 
 ## Separate storage from lifetime
 
-The two local counters have automatic storage duration. The compiler can use stack slots or registers for their state when the program permits. The third counter has dynamic storage duration. Its local owner decides when to destroy it. A [user-space allocator](https://man7.org/linux/man-pages/man3/malloc.3.html) can reuse memory it already has, so counting allocations won't tell you how often the kernel was invoked.
+The local wheel counters have **automatic storage duration**. Their storage is managed as execution enters and leaves their block. A compiler can use stack slots or registers when the program permits. The third counter at address C has **dynamic storage duration**. Its storage can outlast the function that created it if ownership moves elsewhere. A [user-space allocator](https://man7.org/linux/man-pages/man3/malloc.3.html) can reuse memory it already has, so it can sometimes satisfy an allocation without asking the kernel for more storage.
 
-A constructor establishes initial state. For a class object, the [C++ lifetime rules](https://eel.is/c++draft/basic.life) place the end of its lifetime at the start of the destructor call, with special rules for destruction itself. That is why the destructor can log `ticks`, yet keeping an old address gives a later callback no right to read the counter.
+An address can be reused. If a later counter also starts at C, a matching address alone cannot establish that it is the original object. Under the [C++ lifetime rules](https://eel.is/c++draft/basic.life), a class object's lifetime ends when its destructor call begins. Special rules during destruction allow the destructor itself to log `ticks`.
 
-**Resource Acquisition Is Initialization** (RAII) ties cleanup to an object's lifetime. The [C++ Core Guidelines](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#Rr-raii) apply this idea to resources including memory, files and locks. A `std::lock_guard` acquires a mutex and releases it when the guard leaves scope, including during exception unwinding.
+The cleanup we saw at the closing brace is an example of **Resource Acquisition Is Initialization** (RAII). This technique ties responsibility for a resource to an object's lifetime. The [C++ Core Guidelines](https://isocpp.github.io/CppCoreGuidelines/CppCoreGuidelines#Rr-raii) apply it to memory, files and locks. For example, a `std::lock_guard` acquires a mutex, a lock that lets one thread at a time enter a protected region. Leaving the scope releases that lock even when an exception takes us out of the block.
 
-| Handle | What the reader can infer |
+| Handle | Who keeps the object alive? |
 | --- | --- |
-| `Counter&` or `Counter*` | An alias or address. The caller must establish validity. |
-| `std::unique_ptr<Counter>` | One owner can transfer its responsibility. |
-| `std::shared_ptr<Counter>` | The last strong owner normally triggers destruction. |
-| `std::weak_ptr<Counter>` | Call `lock()` and check the result before use. |
+| `Counter&` or `Counter*` | An alias or a pointer usually borrows the object. Check who owns it and how long the borrow lasts. |
+| `std::unique_ptr<Counter>` | One owner at a time, as with `owner` and then `next`. |
+| `std::shared_ptr<Counter>` | Several owners may coexist. Releasing the last strong owner normally triggers destruction. |
+| `std::weak_ptr<Counter>` | A weak observer can try `lock()` to obtain a strong owner. Check whether that succeeded before use. |
 
 ## When the implementation varies
 
-A simulated encoder and a physical encoder might both implement a virtual `read()` method. A call through a base reference can select the implementation at runtime. The [Itanium C++ ABI](https://itanium-cxx-abi.github.io/cxx-abi/abi.html#vtable) describes a common scheme with an object pointer to a table of function entries. A compiler that knows the target can sometimes call it directly.
+Imagine a test rig with both a simulated encoder and a physical encoder. Both offer a virtual method named `read()`. A call through a common base reference can select the right implementation at runtime. The [Itanium C++ ABI](https://itanium-cxx-abi.github.io/cxx-abi/abi.html#vtable) describes a common approach. The object points to a table of function entries. The entry for `read` can lead to simulation code for one object and device code for another. A compiler that already knows the target can sometimes call it directly.
 
-Python also supplies a receiver. For an ordinary Python method, [`left.add(2)` passes the instance](https://docs.python.org/3/tutorial/classes.html#method-objects) as the first argument, conventionally called `self`. Python's attribute lookup rules allow more flexibility than the fixed field offset in our C++ example.
+Python users may recognize the receiver. For an ordinary Python method, [`left.add(2)` passes the instance](https://docs.python.org/3/tutorial/classes.html#method-objects) as the first argument, conventionally named `self`. Python's attribute lookup rules allow more flexibility than the fixed field offset in our C++ example.
 
 ## Check a callback's last use
 
-A ROS 2 timer callback captures `[this]` and updates a counter. Its owner starts shutting down while a callback is already running. Prevent new callbacks, wait for in-flight work to finish, then release the resources those callbacks use. Cancellation alone cannot establish that the running callback has finished. Separately track the communication session and the actual state of the device.
+A ROS 2 timer callback captures `[this]`, saving a pointer to its object. At 10 ms a callback starts. At 11 ms shutdown cancels the timer. At 12 ms the running callback reads `ticks`. If shutdown destroyed the object at 11 ms, the callback has the same problem as using `observer` after the inner brace.
+
+Prevent new callbacks, wait for the ones already running to finish, then release the resources they use. Cancellation alone gives no proof that the last read has happened. Track the communication session and the actual device state separately.
 
 ## Check your understanding
 
-**Would sharing ownership solve this?** A callback holding a strong reference can keep the referenced object alive. [Shared ownership](https://eel.is/c++draft/util.smartptr.shared) leaves concurrent updates to `ticks` unsynchronized. Two threads performing `add` on the same ordinary integer without synchronization can cause a data race. The design still needs a rule for who may write and when.
+Try each question before opening the explanation.
 
-**What if there are a hundred counters?** Each can have its own value and lifetime. A single implementation of `add` can serve all hundred because each call identifies its receiver.
+<details>
+<summary>Would sharing ownership solve the callback problem?</summary>
+
+A callback holding a strong reference can keep the referenced object alive until its last read. [Shared ownership](https://eel.is/c++draft/util.smartptr.shared) leaves a separate question open. Who can write at the same time? Two unsynchronized threads updating the same ordinary integer can cause a data race. Coordinating access with a mutex is one option.
+
+</details>
+
+<details>
+<summary>What if there are a hundred counters?</summary>
+
+Each can have its own value and lifetime. One implementation of `add` can serve all hundred because each call supplies the address of its receiver.
+
+</details>
+
+<details>
+<summary>Why does the log contain three starts even though it names two smart pointers?</summary>
+
+The two wheels account for the first two starts. The third belongs to the counter created by `make_unique`. Transferring its ownership changes the smart pointers while the counter stays at C.
+
+</details>

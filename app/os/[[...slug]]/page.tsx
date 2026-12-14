@@ -105,7 +105,7 @@ export default async function OsPage({ params }: Props) {
           </ol>
         </details>
       )}
-      <Prose className="prose-img:my-0 prose-p:leading-[1.8] prose-li:leading-[1.75] [&_table]:block [&_table]:overflow-x-auto prose-headings:scroll-mt-24 sm:text-[1.0625rem]">
+      <Prose className="prose-img:my-0 prose-p:leading-[1.8] prose-li:leading-[1.75] [&_table]:block [&_table]:overflow-x-auto prose-headings:scroll-mt-24 [&_details]:border-b [&_details]:border-rule [&_summary]:cursor-pointer [&_summary]:py-4 [&_summary]:font-medium [&_summary]:text-ink [&_summary::marker]:text-accent [&_details_p]:mt-0 sm:text-[1.0625rem]">
         <MDXContent code={lesson.body} />
       </Prose>
       <nav aria-label="Lesson navigation" className="mt-14 flex flex-wrap justify-between gap-5 border-t border-rule pt-6 text-accent">

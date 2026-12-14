@@ -5,56 +5,73 @@ date: 2026-12-11
 summary: "Follow a nested call through the CPU registers and the stack. Then watch a compiler remove two calls while preserving the result."
 ---
 
-A wheel encoder reports five new ticks. The running count was three. A test harness adds the two values, caps the result at seven, and prints it. Stop the program just before it applies the cap. **How does the CPU know where to send the seven?**
+A wheel encoder reports five new ticks. We had three, so the new count would be eight. For this test our display stops at seven. A function named `clamp` applies that limit.
 
-There are two separate jobs here. The caller needs somewhere to find the **result**, and the CPU needs an instruction address at which to **resume**. Watch what happens when two callers are waiting at once.
+Suppose the CPU has just calculated seven. **Which instruction should it run next?** The number seven tells us what to display. It tells us nothing about where the program left off. To see how the CPU keeps track of both, we'll follow one calculation into three functions and back out again.
 
 ## Pause inside the innermost call
 
-Imagine three functions running on one thread. `main` calls `step(3, 5)`. Inside `step`, the sum becomes the argument to `clamp(8)`. Once the cap has been applied, `step` must return the bounded count to `main`, which can finally print it.
+Read `step(3, 5)` as a request to run the function `step` with two input values, called **arguments**. The function making the request is the **caller**. The one receiving it is the **callee**. A function can play both roles on a single trip through the code.
 
-At the pause, only `clamp` is executing. The other two invocations are still alive. Work outward from the current instruction.
+1. `main` calls `step(3, 5)` and waits for the number it will print.
+2. `step` names its inputs `count` and `delta`. Here `delta` means the change since the previous reading. It adds them, calls `clamp(8)` and waits for the capped count.
+3. `clamp` receives eight. Pause here, just before the comparison with seven.
+
+Read the left column from the bottom up to reconstruct those three steps. The black box marks the function currently executing on this thread. A white box marks a call with work left to do.
 
 <Figure src="/images/os/05.webp" alt="While clamp runs, main and step wait below it. After clamp returns, step resumes above main." width={1774} height={887} />
 
-| Invocation | What happens next |
-| --- | --- |
-| `clamp` | Choose the smaller of 8 and 7 and return it. |
-| `step` | Receive the bounded value and return it to its caller. |
-| `main` | Use the value as an argument to `printf`. |
+Now move to the right column. One box has disappeared. Since eight exceeds seven, `clamp` has returned seven to `step`. The white `main` box is still there. It will become active only after `step` returns that seven a second time.
 
-We resume the most recent caller first. That last-in, first-out order explains why a **stack** fits ordinary nested calls. Each invocation can have a **stack frame** containing the return address, saved registers, temporary values and alignment space. Some values can stay entirely in registers.
+This is a **stack**. The last call we added is the first to finish. We call one particular run of a function an **invocation**. Its working area on the stack is a **stack frame**. A frame can hold a return address, saved values and temporary storage. The boxes show the order of calls. Actual frames can differ in size, and the CPU can keep some values in its small, fast storage locations called registers.
 
-The instructions for a function typically live in an executable mapping, often in the section called `.text`. A recursive call can reuse those instructions while keeping a separate set of arguments and pending work. For example, while evaluating `factorial(4)`, one invocation may be waiting to multiply by four and another by three. The instruction address alone cannot distinguish their pending work.
+Why give each call its own space? Consider a recursive function, one that calls itself. To compute `factorial(4)`, the outer call waits to multiply the answer from `factorial(3)` by four. The inner call waits to multiply the answer from `factorial(2)` by three. Both can run the same instructions from the program's code section, usually called `.text`. Their frames can remember different multipliers.
 
 ## Trace eight bytes on x86-64
 
-Take a five-byte direct near `call` at the illustrative address `0x1000`. Its destination is `0x2000`. The instruction following the call starts at `0x1005`. Assume the stack pointer `RSP` starts at `0x8000`.
+Zoom in on the call from `step` to `clamp`. We'll use invented addresses so the arithmetic fits on one line. The prefix `0x` means hexadecimal, where digits run from 0 through 9 and then a through f.
 
-1. The [call instruction](https://www.felixcloutier.com/x86/call) subtracts eight from `RSP` and stores `0x1005` at the resulting address, `0x7ff8`.
-2. The CPU begins executing at `0x2000`. The callee can reserve more space by moving `RSP` toward lower addresses.
-3. Before returning, the callee restores the stack pointer to `0x7ff8` and puts its integer result in the agreed register.
-4. An ordinary [near return](https://www.felixcloutier.com/x86/ret) without an immediate operand takes the saved address from the stack. Execution resumes at `0x1005` with `RSP` back at `0x8000`.
+Suppose the instruction `call clamp` starts at `0x1000` and occupies five bytes, ending at `0x1004`. The next instruction in `step` begins at **`0x1005`**. That's the address we need on the way back. The first instruction in `clamp` lives at **`0x2000`**. That's where we need to go now.
 
-That last step releases a slot without scrubbing its bytes. A pointer to an ordinary automatic local variable becomes unusable when the variable's lifetime ends, even if a debugger still shows the old bytes. A local declared `static` has a different lifetime and can retain state across calls.
+The register `RSP` is the **stack pointer**. On this machine the stack grows toward smaller addresses. Saving a 64-bit address takes eight bytes. Starting at `0x8000`, subtract eight to reserve the bytes from `0x7ff8` through `0x7fff`.
+
+| Moment | Where the CPU goes next | What happens to the stack |
+| --- | --- | --- |
+| Just before the call | `0x1000` in `step` | `RSP` is `0x8000`. |
+| After [`call`](https://www.felixcloutier.com/x86/call) | `0x2000` in `clamp` | `RSP` is `0x7ff8`. The eight bytes there now hold `0x1005`. |
+| Just before returning | The return instruction in `clamp` | `clamp` has released any extra space it used. `RSP` points to the saved address again. |
+| After [`ret`](https://www.felixcloutier.com/x86/ret) | `0x1005` in `step` | The CPU has read that address and advanced `RSP` to `0x8000`. |
+
+Where did seven go? Before executing the ordinary near return shown here, `clamp` put seven in a register named `EAX`. When `step` resumes at `0x1005`, it can read `EAX` immediately. The **return address** answers “where next?” and the **return value** answers “what did we get?”
+
+Releasing stack space leaves the old bytes available for reuse. Even if a debugger can still show those bytes, a pointer to an ordinary local variable whose lifetime ended cannot be used to read it. A local declared `static` can keep its value across calls.
 
 ## Agree on where to look
 
-The instruction set architecture (ISA) defines what a machine instruction does. The source interface (API) might say `int step(int, int)`. The application binary interface (ABI) includes the **calling convention** that lets two separately compiled functions exchange those integers.
+How does `step` know to look in `EAX`? Three agreements work together here.
 
-For this particular signature, the [System V AMD64 ABI](https://gitlab.com/x86-psABIs/x86-64-ABI/-/jobs/artifacts/master/raw/x86-64-ABI/abi.pdf?job=build) and [Arm AAPCS64](https://github.com/ARM-software/abi-aa/blob/main/aapcs64/aapcs64.rst) use different locations.
+- The **application programming interface** (API) says what the source code can ask for. The declaration `int step(int, int)` promises two integer inputs and one integer result.
+- The **application binary interface** (ABI) includes a **calling convention**. It tells separately compiled functions where to put these inputs and where to find the result.
+- The **instruction set architecture** (ISA) defines what instructions such as `call` and `ret` do when the CPU executes them.
+
+Follow the same integers across the [System V AMD64 ABI](https://gitlab.com/x86-psABIs/x86-64-ABI/-/jobs/artifacts/master/raw/x86-64-ABI/abi.pdf?job=build) and [Arm AAPCS64](https://github.com/ARM-software/abi-aa/blob/main/aapcs64/aapcs64.rst).
 
 | Job | Linux x86-64 | Linux AArch64 |
 | --- | --- | --- |
-| Pass the two 32-bit integers | `EDI`, `ESI` | `W0`, `W1` |
-| Return the 32-bit result | `EAX` | `W0` |
-| Save the return address on a direct call | `call` pushes it onto the stack | `bl` writes it to `X30` |
+| Pass 3 and 5 to `step` | `EDI = 3`, `ESI = 5` | `W0 = 3`, `W1 = 5` |
+| Pass 8 to `clamp` | `EDI = 8` | `W0 = 8` |
+| Return 7 | `EAX = 7` | `W0 = 7` |
+| Save the return address | `call` pushes it onto the stack | `bl` writes it to `X30` |
 
-On Arm, a second `bl` overwrites `X30`. If `step` still needs the address that leads back to `main`, it must preserve it somewhere, often on the stack. In either convention, callers must protect live values in caller-saved registers. A callee that uses a callee-saved register such as `RBX` on System V AMD64 must restore its incoming value.
+Notice how `EDI` went from three to eight. If `step` also needed the old count later, it would need to keep a copy somewhere safe. We call `EDI` **caller-saved** because the caller is responsible for preserving anything it still needs there. A **callee-saved** register such as `RBX` on System V AMD64 comes with the opposite promise. A function that changes it must restore its incoming value before returning.
+
+Arm has a similar problem with the return address. The first `bl` puts the way back to `main` in `X30`. The second `bl` will overwrite it with the way back to `step`. So `step` must save that first address somewhere, often on the stack, before making the nested call.
 
 ## Lab · Catch the call before it disappears
 
-Use a Linux shell with GCC and GNU Binutils. The small input values fit in an `int`. The cap is just a rule for this test.
+Use Bash on Linux with GCC and GNU Binutils. Keep the same shell throughout. The first two lines create a temporary directory and start writing a C file. The line containing just `C` ends the file.
+
+In `clamp`, read `n > 7 ? 7 : n` as “if the input exceeds seven, choose seven, otherwise keep the input.” Predict what both builds will print before running them. The first keeps debugging information with `-g` and disables most optimizations with `-O0`. The second gives GCC more freedom to simplify the calculation with `-O2`.
 
 ```bash
 work=$(mktemp -d) && cd "$work" || exit 1
@@ -80,32 +97,76 @@ gcc -g -O0 -fno-omit-frame-pointer calls.c -o debug
 gcc -O2 calls.c -o fast
 ./debug
 ./fast
-objdump -d --disassemble=step debug
-objdump -d --disassemble=main fast
 ```
 
-Both runs should print `ticks=7`. In the first disassembly, look for the branch to `clamp`. In the optimized `main`, look for a seven going straight into the print call. GCC can inline both functions and compute the result during compilation. Even the frame pointer, a convenient reference for locating saved values, can disappear. Counting instructions in this listing would tell you little about timing on a real workload.
-
-With GDB installed, take a [backtrace](https://sourceware.org/gdb/current/onlinedocs/gdb.html/Backtrace.html) of the test program from the same directory.
+Both should print `ticks=7`. Did both actually call `clamp`? First, check the debug build against the two columns of the figure. With GDB installed, set a **breakpoint**, a request to pause on entry to `clamp`. A [backtrace](https://sourceware.org/gdb/current/onlinedocs/gdb.html/Backtrace.html) lists the active calls. Each `finish` runs until the current function returns. Predict which name will be first after each return.
 
 ```bash
 gdb -q -batch -ex 'break clamp' -ex run -ex backtrace \
-    -ex 'info args' -ex 'info frame' ./debug
+    -ex 'info args' -ex 'info frame' \
+    -ex finish -ex 'x/i $pc' -ex backtrace -ex finish -ex backtrace ./debug
+```
+
+Skip the addresses on the first pass. GDB labels the active function `#0` each time. With filenames and addresses removed, the three stops should look like this.
+
+```text
+#0  clamp (n=8)
+#1  step (count=3, delta=5)
+#2  main ()
+
+Value returned is $1 = 7
+#0  step (count=3, delta=5)
+#1  main ()
+
+Value returned is $2 = 7
+#0  main ()
+```
+
+GDB labels the two results `$1` and `$2` so you can refer to them later. On x86-64, find `saved rip` in the first frame report. After the first `finish`, `x/i $pc` asks GDB to show the instruction at the current program counter. Compare the address after the `=>` arrow with `saved rip`. They should match. That's the real counterpart of our invented `0x1005`.
+
+## Find the missing call
+
+Now ask `objdump` to **disassemble** the programs, turning machine bytes back into readable instructions.
+
+```bash
+objdump -d --disassemble=step debug
+objdump -d --disassemble=main fast
 ulimit -s
 ```
 
-Read from frame zero outward. Look for `clamp` with `n=8`, then `step`, then `main`. The last shell command reports the stack resource limit in KiB under Bash. For example, 8192 means 8 MiB. Recursion can exhaust available stack space, and worker threads can have different stack sizes. A single shell limit cannot predict a safe recursion depth.
+In the first listing look for a call to `<clamp>`. The instruction is usually `call` on x86-64 and `bl` on AArch64. In the second, look for the call that prints the result. On one x86-64 build, `mov $0x7,%edx` placed seven directly into a register for a printing routine. The dollar sign marks a literal number and the percent sign marks a register. Your print routine and register may differ.
+
+GCC can **inline** the functions by placing their calculations directly inside `main`. With both inputs known, it can then compute the answer at compile time. This explains how a program can print seven without ever executing a call to `clamp`. A frame pointer, a stable reference for finding saved values that we asked GCC to retain in `debug`, can disappear too. Measuring a real workload requires more than counting these instructions.
+
+The last command asks Bash for the stack limit in KiB. A result of 8192 means 8 MiB. Recursion can exhaust the available space because each unfinished call can occupy another frame. Frame sizes vary, and worker threads can have different stack sizes. The shell limit alone cannot predict a safe recursion depth.
 
 ## What a return proves
 
-An ordinary call stays on the same thread and can run entirely in user space. A scheduler switching threads must instead arrange to resume another execution context, with its own registers and stack.
+Our calls ran on one thread and can take place entirely in user space. A scheduler switching threads has a different job. It must arrange to resume another thread with its own saved registers and stack.
 
-Suppose a callback returns after queuing a door request. The caller can resume while the request is still in transit. Record the request ID, the device's acknowledgement and the observed door state separately. Only the interface contract tells you which of these events a successful return promises.
+Suppose a callback queues a door request and returns at 10 ms. The device acknowledges the request at 40 ms. A sensor reports the door open at 900 ms. A log showing a successful return at 10 ms establishes only what the function promised, here that it queued the request. Keep the request ID, acknowledgement and sensor reading so you can reconstruct all three events.
 
 ## Check your understanding
 
-1. Which value would a plain `ret` use in our address example, seven or `0x1005`?
-2. If two recursive calls are paused at the same instruction, what distinguishes them?
-3. Why might the optimized executable have no `clamp` frame?
+Try each question before opening the explanation.
 
-**Answers.** The saved address `0x1005` determines where execution resumes. Seven travels through the result register. Each live recursive invocation can have its own saved state. In the optimized build, GCC can evaluate the cap before the program ever starts.
+<details>
+<summary>Would a plain `ret` use seven or `0x1005`?</summary>
+
+It reads `0x1005` from the stack because that's where `call` saved the next instruction address. Seven stays in `EAX` for the resumed code to use.
+
+</details>
+
+<details>
+<summary>How can two recursive invocations wait at the same instruction?</summary>
+
+They share the code but can keep different values in separate frames. In the factorial example, one still has to multiply by three and the other by four.
+
+</details>
+
+<details>
+<summary>Why might the optimized executable have no `clamp` frame?</summary>
+
+If GCC substitutes the calculation into `main` and evaluates it ahead of time, the running program can pass seven to the printing routine directly. There is no separate call left to return from.
+
+</details>
