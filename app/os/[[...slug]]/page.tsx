@@ -184,6 +184,9 @@ export default async function OsPage({ params }: Props) {
   if (!lesson) return <Archive ko={ko} />;
   const previous = lessons[index - 1];
   const next = lessons[index + 1];
+  const number = lessonNumber(lesson.slug);
+  const nextEnglish = ko && !next ? englishCourse(lesson.slug)[number] : undefined;
+  const koreanProgress = number === index + 1 ? `총 ${lessons.length}강 중 ${number}강` : `${number}강`;
   const content = <MDXContent code={lesson.body} />;
   const all = ko ? "전체 강의" : "All lessons";
 
@@ -198,7 +201,7 @@ export default async function OsPage({ params }: Props) {
       <header className="my-9">
         <p className="text-sm text-muted">
           {previousEdition.has(lesson.slug) && (ko ? "이전 강의 · " : "Previous edition · ")}
-          {ko ? `총 ${englishCourse(lesson.slug).length}강 중 ${lessonNumber(lesson.slug)}강` : `Lesson ${index + 1} of ${lessons.length}`} · <time dateTime={lesson.date}>{displayDate(lesson.date, ko)}</time>
+          {ko ? koreanProgress : `Lesson ${index + 1} of ${lessons.length}`} · <time dateTime={lesson.date}>{displayDate(lesson.date, ko)}</time>
         </p>
         <h1 className="mt-3 font-display text-3xl font-semibold leading-snug tracking-tight text-balance sm:text-4xl">{lesson.title}</h1>
         <p className="mt-4 leading-8 text-muted">{lesson.summary}</p>
@@ -220,6 +223,7 @@ export default async function OsPage({ params }: Props) {
         {previous && <Link href={previous.permalink}>← {ko ? "이전 강의" : "Previous"}</Link>}
         <Link href={archive}>{all}</Link>
         {next && <Link href={next.permalink}>{ko ? "다음 강의" : "Next"} →</Link>}
+        {nextEnglish && <Link href={nextEnglish.permalink}>{lessonNumber(nextEnglish.slug)}강 영어로 읽기 →</Link>}
       </nav>
     </Container>
   );
