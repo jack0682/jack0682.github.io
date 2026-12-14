@@ -17,3 +17,15 @@ draft: true
 
 ## Predict the next task
 ```
+
+## Korean editions
+
+Add an approved Korean edition in `ko/` with the same slug, date and
+level-two sections in the same order. Translate the title, summary,
+explanations, image descriptions and self-checks. Keep runnable code and
+the shared illustrations in sync. The switch uses section order to
+connect the two versions even when their headings differ.
+
+The English address remains `/os/<slug>/`. Korean editions are served at
+`/os/ko/<slug>/`. The slug `ko` is reserved. An English lesson can be
+published before its translation, in which case it has no language switch.

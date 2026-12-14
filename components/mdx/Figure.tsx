@@ -3,6 +3,7 @@
 /* eslint-disable react-hooks/set-state-in-effect -- lightbox open state is
    driven by keyboard/pointer events wired up after mount. */
 
+import { useReadingLabels } from "./ReadingLabels";
 import Image from "next/image";
 import {
   useCallback,
@@ -47,6 +48,7 @@ export function Figure({
   height,
   className,
 }: Props) {
+  const labels = useReadingLabels();
   const [open, setOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
 
@@ -79,7 +81,7 @@ export function Figure({
         ref={triggerRef}
         type="button"
         onClick={() => setOpen(true)}
-        aria-label={`Open figure in fullscreen: ${alt}`}
+        aria-label={`${labels.open}: ${alt}`}
         className={cn(
           "block w-full overflow-hidden rounded-sm border border-[var(--color-rule)] bg-[var(--color-surface)]",
           "cursor-zoom-in transition-colors hover:border-[var(--color-accent)]",
@@ -126,6 +128,7 @@ function Lightbox({
   src: string;
   alt: string;
 }) {
+  const labels = useReadingLabels();
   const [mounted, setMounted] = useState(false);
   const transformRef = useRef<ReactZoomPanPinchRef>(null);
   // Tracks a single-pointer touch on the backdrop for swipe-down-to-close.
@@ -141,6 +144,7 @@ function Lightbox({
       {open && (
         <motion.div
           role="dialog"
+          lang={labels.lang}
           aria-modal="true"
           aria-label={alt}
           className="fixed inset-0 z-[1500] flex items-center justify-center bg-[#050912]/92 backdrop-blur-sm"
@@ -179,7 +183,7 @@ function Lightbox({
                 e.stopPropagation();
                 transformRef.current?.zoomOut(0.4);
               }}
-              aria-label="Zoom out"
+              aria-label={labels.zoomOut}
               className="inline-flex h-10 w-10 items-center justify-center rounded-sm border border-white/20 bg-black/30 font-mono text-base leading-none text-white transition-colors hover:border-white/60 focus:outline focus:outline-2 focus:outline-white"
             >
               −
@@ -190,7 +194,7 @@ function Lightbox({
                 e.stopPropagation();
                 transformRef.current?.zoomIn(0.4);
               }}
-              aria-label="Zoom in"
+              aria-label={labels.zoomIn}
               className="inline-flex h-10 w-10 items-center justify-center rounded-sm border border-white/20 bg-black/30 font-mono text-base leading-none text-white transition-colors hover:border-white/60 focus:outline focus:outline-2 focus:outline-white"
             >
               +
@@ -201,10 +205,10 @@ function Lightbox({
                 e.stopPropagation();
                 transformRef.current?.resetTransform();
               }}
-              aria-label="Reset zoom"
+              aria-label={labels.reset}
               className="inline-flex h-10 items-center justify-center rounded-sm border border-white/20 bg-black/30 px-3 font-mono text-[10px] uppercase tracking-[0.18em] text-white transition-colors hover:border-white/60 focus:outline focus:outline-2 focus:outline-white"
             >
-              fit
+              {labels.fit}
             </button>
             <button
               type="button"
@@ -212,7 +216,7 @@ function Lightbox({
                 e.stopPropagation();
                 onClose();
               }}
-              aria-label="Close fullscreen"
+              aria-label={labels.close}
               className="inline-flex h-10 w-10 items-center justify-center rounded-sm border border-white/20 bg-black/30 text-white transition-colors hover:border-white/60 focus:outline focus:outline-2 focus:outline-white"
             >
               <X size={18} strokeWidth={1.5} />

@@ -1,6 +1,7 @@
 "use client";
 
 import Link from "next/link";
+import { sectionHref } from "./sectionHref";
 import { usePathname } from "next/navigation";
 import { motion } from "motion/react";
 import { cn } from "@/lib/cn";
@@ -76,12 +77,13 @@ export function NavLinks() {
     <ul className="flex items-center gap-6 text-sm font-medium">
       {NAV.map((item) => {
         const isActive = isSectionActive(item.href, pathname);
-        const isExact = pathname === normalizePath(item.href);
+        const href = sectionHref(item.href, pathname);
+        const isExact = pathname === normalizePath(href);
 
         return (
           <li key={item.href} className="relative">
             <Link
-              href={item.href}
+              href={href}
               aria-current={isActive ? (isExact ? "page" : "location") : undefined}
               className={cn(
                 "block pb-1 transition-colors hover:text-[var(--color-accent)]",

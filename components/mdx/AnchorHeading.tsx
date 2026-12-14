@@ -1,5 +1,6 @@
 "use client";
 
+import { useReadingLabels } from "./ReadingLabels";
 import { useCallback, useState } from "react";
 import { cn } from "@/lib/cn";
 
@@ -19,6 +20,7 @@ type Props = {
  */
 function makeAnchor(Tag: Tag) {
   return function AnchorHeading({ id, children, className }: Props) {
+    const labels = useReadingLabels();
     const [copied, setCopied] = useState(false);
 
     const copy = useCallback(() => {
@@ -42,7 +44,7 @@ function makeAnchor(Tag: Tag) {
           <button
             type="button"
             onClick={copy}
-            aria-label="Copy link to this section"
+            aria-label={labels.copyLink}
             className={cn(
               "ml-2 inline-block align-middle font-mono text-[0.7em] leading-none",
               "text-[var(--color-subtle)] opacity-0 transition-opacity duration-150",

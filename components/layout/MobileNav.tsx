@@ -4,6 +4,8 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { tween, useHydrated } from "@/lib/motion";
 import Link from "next/link";
+import { usePathname } from "next/navigation";
+import { sectionHref } from "./sectionHref";
 import { Menu, Search, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { ThemeToggle } from "@/components/theme/ThemeToggle";
@@ -62,6 +64,7 @@ function trapTabKey(event: KeyboardEvent, container: HTMLElement) {
  * auto-close on route change (via pathname effect at mount).
  */
 export function MobileNav({ items }: { items: Item[] }) {
+  const pathname = usePathname();
   const [open, setOpen] = useState(false);
   const mounted = useHydrated();
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -243,7 +246,7 @@ export function MobileNav({ items }: { items: Item[] }) {
                     <li key={item.href}>
                       <Link
                         ref={i === 0 ? firstLinkRef : undefined}
-                        href={item.href}
+                        href={sectionHref(item.href, pathname)}
                         onClick={() => {
                           restoreFocusRef.current = false;
                           setOpen(false);

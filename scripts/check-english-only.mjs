@@ -62,14 +62,15 @@ const nonEnglishScript = new RegExp(
 const staleLanguageMenu =
   /(?:\bEN\s*[·|/]\s*(?:KO|JA|ZH|DE|FR|ES|RU)\b|Bio\s*·\s*\d+\s+languages|other languages)/i;
 
-function hasNonEnglishLocale(line) {
+function hasNonEnglishLocale(line, allowKorean) {
   const patterns = [
     /\b(?:lang|langTag|inLanguage)\s*=\s*(?:\{\s*)?["']([^"']+)["']/g,
     /\b(?:lang|langTag|inLanguage|locale)\s*:\s*["']([^"']+)["']/g,
     /^\s*(?:lang|langTag|inLanguage|locale)\s*:\s*([A-Za-z]{2,3}(?:[-_][A-Za-z0-9]+)*)\s*(?:[,#]|$)/g,
   ];
   return patterns.some((pattern) =>
-    [...line.matchAll(pattern)].some((match) => !/^en(?:[-_]|$)/i.test(match[1])),
+    [...line.matchAll(pattern)].some((match) => !/^en(?:[-_]|$)/i.test(match[1]) &&
+      !(allowKorean && /^ko(?:[-_]|$)/i.test(match[1]))),
   );
 }
 
@@ -95,11 +96,21 @@ sourceFiles.push(resolve(root, "velite.config.ts"));
 
 for (const path of sourceFiles) {
   if (path === self || !existsSync(path)) continue;
+  // Only the OS translation and its controls can use Korean. English lesson
+  // pages expose just the language name. Keep all other script checks active.
+  const file = relative(root, path).replaceAll("\\", "/");
+  const korean = file === "app/os/[[...slug]]/page.tsx" ||
+    file === "app/os/LanguageSwitch.tsx" ||
+    /^content\/os\/ko\/[^/]+\.mdx$/.test(file) ||
+    file === ".velite/osLessonsKo.json" || file.startsWith("out/os/ko/");
+  const englishOS = !korean && file.startsWith("out/os/");
   const lines = readFileSync(path, "utf8").split(/\r?\n/);
   lines.forEach((line, index) => {
+    const copy = korean ? line.replace(/\p{Script=Hangul}/gu, "")
+      : englishOS ? line.replaceAll("한국어", "") : line;
     if (
-      nonEnglishScript.test(line) ||
-      hasNonEnglishLocale(line) ||
+      nonEnglishScript.test(copy) ||
+      hasNonEnglishLocale(line, korean || englishOS) ||
       staleLanguageMenu.test(line)
     ) {
       failures.push(
