@@ -35,6 +35,12 @@ const editions = {
   },
 };
 
+for (const [index, lesson] of editions.en.lessons.entries()) {
+  if (lesson.lessonNumber !== index + 1) {
+    throw new Error(`Expected lessonNumber ${index + 1} for ${lesson.permalink}`);
+  }
+}
+
 const koreanControls = {
   lang: "ko",
   copyLink: "이 절의 링크 복사",

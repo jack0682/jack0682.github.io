@@ -1,0 +1,314 @@
+---
+title: "Physical States and Bits"
+slug: physical-states-and-bits
+lessonNumber: 8
+date: 2026-12-15
+summary: "One lamp can show whether a document has unsaved changes. Give a second document its own lamp and four patterns become possible. Follow those patterns from paper to an electronic circuit and back to the editor."
+---
+
+An editor can put a small dot beside a document's name when you make a change. Once a save succeeds, the dot disappears if you have made no further changes. The editor needs a way to remember which of those two things to show, even while another window covers the name. A **bit** gives it room to keep one answer with two possible values.
+
+We can make a bit large enough to see from the other side of a room. Put a desk lamp beside the computer. Leave it off when the document has no unsaved changes. Turn it on when there is work to save. The two pictures below show the same lamp on two different occasions.
+
+<Figure
+  src="/images/os/bits/lamp-states.webp"
+  alt="Two views of a desk lamp show the dark bulb labeled 0 and the glowing bulb labeled 1."
+  width={1942}
+  height={809}
+  caption={<><strong>Figure 8.1</strong> The lamp supplies two states we can tell apart. The labels let a writer and a reader agree on what to call each state.</>}
+/>
+
+Give the dark lamp the label `0` and the lit lamp the label `1`. Now someone who can see the desk can report the bit to someone who can't. They can say “one” without knowing which document is open, how long it is or what you have just typed.
+
+At the end of [Lesson 7](/os/a-document-from-key-to-disk/) a drive had to keep some physical trace of the difference between `spring rain` and `springrain`. A single bit would be enough to tell us which of those two versions you chose, provided we already knew both versions. Keeping the entire text is a bigger job. Our lamp lets us study what it takes to keep just one distinction alive.
+
+## One light beside a long document
+
+Open the note from [Lesson 2](/os/editing-and-saving/). The file contains `COT`. The editor has just read it, so the working copy also says `COT`. Leave the lamp off.
+
+Select the middle letter. The screen changes because the editor draws a highlight over the O. The editor now remembers which letter a keystroke would replace. The file still says `COT`, the working text still says `COT` and the lamp stays off. We chose a very particular job for this lamp. Moving a selection falls outside it.
+
+Type A. The working copy becomes `CAT`. The file still holds `COT`. Turn the lamp on. This time someone across the room can tell that closing the editor and throwing away the working copy would cost you an edit.
+
+Type an S at the end. The editor now has `CATS`. The lamp was already on. It stays on through the S and it would stay on through another ten pages of new text. A person who entered the room just now could give you good advice about saving your work. They would have a terrible time trying to reconstruct the work from what they could see of the lamp.
+
+A **physical state** is a condition of something in the world at a particular time. The lamp is giving off light. The switch is in one of its two positions. Even the temperature of the shade is part of a detailed physical description. For our report we keep just the distinction between giving off light and being dark. The shade can be warm in either case.
+
+A **representation** is a way of using one thing to stand for another. We chose light to stand for an unsaved change. We could give the same lamp to someone who wants to know when a meeting room is occupied. The switch would still work in exactly the same way. The person responsible for the lamp would need quite different instructions about when to turn it on.
+
+The word **bit** is short for *binary digit*. Binary means there are two choices. We use `0` and `1` as their names. A place that can hold one bit can be in either of its two distinguishable states when we read it. It takes both possibilities to give us one bit. Seeing a particular value tells us which possibility was chosen.
+
+## A blank square can carry an answer
+
+Suppose you leave the office at noon and want to tell a colleague how things stood when you left. The lamp will be needed by someone else in the afternoon. You put a slip of paper on your colleague's desk. It bears today's date, the name of the document and one outlined square.
+
+The two of you agree that an empty square records `0` and a filled square records `1`. In each pair below the square and the lamp carry the same value. Follow the pair with the filled square first.
+
+<Figure
+  src="/images/os/bits/copy-between-materials.webp"
+  alt="An empty square sits beside a dark bulb and a filled square sits beside a glowing bulb."
+  width={1942}
+  height={809}
+  caption={<><strong>Figure 8.2</strong> To copy a one onto paper, fill the square. The reader can recover the same answer long after the lamp has gone dark.</>}
+/>
+
+At noon the lamp is on. You see the light, recognize `1` and fill the square. Later your colleague sees the dark ink, recognizes `1` and learns that you had work left to save. If they want to reproduce your report on a lamp in another room, they can turn that lamp on.
+
+This is a **copy**. The original lamp stays on while the paper takes on a new appearance. Nothing about the brightness of the bulb specifies how hard to press the pencil. Indeed the part of the paper that stands for more light at the desk reflects less light once you have shaded it. The rule for reading the paper is what lets the same value survive the change of material.
+
+Now follow the pair with the empty square. The lamp was off at noon. You leave the square empty and deliver the slip. Your colleague can tell the difference between receiving a report of `0` and receiving no report at all. In the first case there is a dated slip with the right name and a square in the agreed place. In the second there may be nothing on the desk.
+
+This distinction will matter when we read a file. A successful read can give a program a long stretch of bits whose values are all zero. The program has received something with a definite length. An empty file supplies no such stretch. Our little square makes the space occupied by a zero particularly easy to see.
+
+The date and the name on the paper have done some quiet work too. Suppose the editor saves the document at one in the afternoon. The lamp goes out. Your colleague arrives at two and finds a filled square. The two reports are consistent. One gives the state at noon and the other gives the state now. To use even a single bit well, we often need to know which object it describes and when someone took the reading.
+
+## Enough light to tell the difference
+
+There is a practical difficulty with deciding whether a lamp is dark. A window behind the desk can put a bright reflection on the glass. A bulb nearing the end of its life might be much dimmer than a new one. Yet two people looking at the desk can usually agree on whether the lamp is on.
+
+Imagine replacing the people with a light meter. Give it a scale on which a larger reading means more light. Under the conditions at this desk, suppose a switched-off lamp gives readings from 0 through 10 and a lit one gives readings from 80 through 100. These are invented readings in the meter's own units.
+
+A very simple reader could report `0` for anything below 45 and `1` for anything at or above 45. The dividing value is called a **threshold**. A reading of 86 might rise by 6 units when a cloud moves out of the way. The new reading is 92. Both are on the same side of 45. We measured a change in the room and still got a faithful copy of the bit.
+
+There is a useful reason for putting the dividing line well away from both groups of readings. Consider the brightest reading we expect with the lamp off, 10. It would take an extra 35 units of light to bring that reading up to 45. Put the dividing line at 11 instead and just one extra unit could make this dark lamp look lit. Both choices would work for every reading on our original list. Only one leaves much room for an unexpected reflection on a dark lamp.
+
+Now move the desk into direct sunlight. On this desk the meter can read 85 with the lamp off. It can also read 85 with the lamp on when a cloud passes. A reader given just the number 85 must give the same answer both times. At least one answer will be wrong. Moving the dividing line cannot fix that. We might shade the meter, move it closer to the bulb or look at the position of the switch instead.
+
+This is the work behind the word **distinguishable**. A person standing beside the desk might be able to see two states that a meter across the room cannot tell apart. A designer has to consider the reader that will actually receive the signal and the circumstances in which it has to work.
+
+## Reading a bit from a wire
+
+An electrical circuit can make a similar distinction very quickly. One way to send a bit between two parts of a circuit is to change the voltage on a wire. Voltage is an electrical difference measured between two points, in units called volts, written V. Here the two points are the wire and a common reference point used by both parts of the circuit.
+
+At one end a circuit puts a low or a high voltage on the wire. At the other end a circuit responds to the level it receives. We will give low the name `0` and high the name `1`. The reader can use this distinction without finding out whether the signal came from a keyboard, an editor's calculation or a test instrument.
+
+A real component gives us some numbers. The [Texas Instruments data sheet for the SN74HC74](https://www.ti.com/lit/ds/symlink/sn74hc74.pdf) describes a small chip that can remember two bits. Section 6.3 lists the input voltages its maker specifies under different operating conditions. Take the row for a chip operating at a supply voltage of 4.5 V and look at one input.
+
+| Voltage at the input | What the specification lets us count on |
+| --- | --- |
+| 0 V through 1.35 V | A low input, our `0` |
+| Above 1.35 V and below 3.15 V | No guaranteed choice of low or high |
+| 3.15 V through 4.5 V | A high input, our `1` |
+
+A signal arriving at 3.8 V qualifies as high. On another occasion it might arrive 0.4 V lower, at 3.4 V. That is still above 3.15 V. The two readings can stand for the same bit even though a careful instrument could tell them apart.
+
+At 2.2 V the table gives us no such assurance. A particular chip may respond one way at that voltage. Another may respond differently. The table tells the designer which ranges are dependable. It leaves the exact dividing point inside a particular chip unspecified. In our light meter example we chose that point ourselves.
+
+The middle of the table has no third digit assigned to it. A signal changing from low to high will pass through intermediate voltages. Part of making this circuit work is arranging for the reader to take the value when the signal has settled into the appropriate range. The numbers here belong to this component under the stated conditions. Chips designed for other supply voltages can use quite different ranges.
+
+## Keeping the value after the signal changes
+
+A wire carrying a high voltage at noon can carry a low voltage a moment later. A circuit looking at it in the afternoon has no way to discover the noon value from the present voltage alone. The colleague at the desk needed the slip of paper. A circuit can use a small piece of electronic memory.
+
+One such circuit is called a **flip-flop**. The chip we just looked at contains two of them. Follow one and leave its two special controls for forcing a value inactive. We will use three connections. The data input carries the bit to be remembered. A second input, called the clock, tells the circuit when to take a copy. The output lets another circuit read the remembered value.
+
+The clock in this example is a signal that switches between low and high. The important event is the instant it rises from low to high. Suppose the circuit is powered, the data is steady for the required time on both sides of each rise and we allow time for the output to respond.
+
+1. The circuit already holds `0`. The data input changes to `1` while the clock is low. The output still reports `0`.
+2. The clock rises. The circuit takes a copy of the `1` at its input. After a short delay the output reports `1`.
+3. The clock goes low again. The sender puts `0` on the data wire. For a while a reader can see `0` going in and `1` coming out.
+4. The clock rises a second time. This time the circuit takes a copy of `0`. The output soon reports `0` again.
+
+The third step is the reason to have a memory. The sender is free to prepare the next value while the receiver still has the previous one. Table 8-1 in the same data sheet describes the rule with a little upward arrow for the rising clock signal.
+
+This kind of memory needs power to maintain its state. A piece of paper can outlast the electricity supply to the building. Both can carry our bit. Saying that something holds one bit tells us how many alternatives it can distinguish. We need a separate account of how long the information will last and what will keep it there. We will take up that difference again in Lesson 13.
+
+## A second lamp on the right
+
+Back at the desk, make room for a second lamp. Each lamp has its own switch. We will read the one on the left first and the one on the right second. Say the names of their states one at a time. Write the two digits side by side in that order.
+
+Start with both lamps off. The left lamp gives us `0`. So does the right. Put the readings together and we get `00`, pronounced “zero zero.” Here is a complete list of the patterns we can make.
+
+<Figure
+  src="/images/os/bits/four-pairs.webp"
+  alt="A pair of lights shows neither lit, right only, left only and both lit, labeled 00, 01, 10 and 11."
+  width={1942}
+  height={809}
+  caption={<><strong>Figure 8.3</strong> Keep the left lamp off and there are two choices for the right. Turn the left lamp on and both choices are available again.</>}
+/>
+
+Read the first two pairs together. With the left lamp off, the right lamp can be off too, giving us `00`, or on, giving us `01`. We have used every choice available to the right lamp. Leave the left one off and we can spend the whole day flipping the right switch without ever seeing a third pattern.
+
+Now turn on the left lamp. With the right lamp off we get `10`, pronounced “one zero.” With the right lamp on we get `11`. The last two pairs repeat the work of the first two with one difference. Both begin with `1`, so neither appeared in the first group.
+
+That gives us two choices on the right for each of two choices on the left. Two times two makes four. The way we made the list also tells us it is complete. Any arrangement someone could leave on the desk has to belong to one of the two groups, and we have tried every possibility in each group.
+
+It matters that either switch works regardless of the position of the other one. Suppose we wire both lamps to the same switch. Every time it closes, both light up. Every time it opens, both go dark. In normal use we can now leave just two reports on the desk, `00` and `11`. We have twice as much equipment as we started with and exactly the same choice of reports as we had with one lamp.
+
+Give the lamps back their separate switches. Even when both are off, we have room for two bits. Each one occupies a particular **position** in the pattern. Writing `0` in place of `00` would lose the fact that someone took two readings.
+
+## What a count of the lights leaves out
+
+Imagine a colleague who works down the hall. They want to follow what is happening at the desk. A small display in their room can show how many lamps are lit. The display reads zero when both are dark. It reads two when both are lit. Its most interesting reading comes when it shows one.
+
+<Figure
+  src="/images/os/bits/count-loses-position.webp"
+  alt="The right lamp shines in 01 and the left shines in 10. Both pairs are marked as having one lit lamp."
+  width={1942}
+  height={809}
+  caption={<><strong>Figure 8.4</strong> A count merges two distinct records. Once we keep only the count, we cannot tell which lamp was on.</>}
+/>
+
+Compare the two pairs above the label “1 lit.” In one case the left lamp is dark and the right is lit, giving `01`. In the other case the left is lit and the right is dark, giving `10`. The count is perfectly accurate in both cases. Your colleague can even tell you how many lamps are dark. What they cannot do is point to the lit lamp on a drawing of the desk.
+
+Suppose each lamp stands above a tray of papers and a lit lamp means that the papers underneath need collecting. The count tells your colleague how many trays to bring back. If they are sending someone to collect the papers, they still have to ask which tray to pick up. The original pattern would have told them both things.
+
+Someone given the two bits can always work out the count. Someone given the count can sometimes work out the two bits. Zero and two are easy. One leaves a choice. Drawing a larger, brighter numeral 1 on the display will do nothing to settle it.
+
+Even someone who can see the two lamps needs to know where to start reading. Two people facing one another across the desk will disagree about which lamp is on the left. If we label the bases A and B and always put A first, either person can send an unambiguous report. We can even move the lamps to different desks. What matters for the pattern is that the reader knows which position belongs to which lamp.
+
+## Two drafts in the editor
+
+Give lamp A back to the little note. Give B to the playlist from [Lesson 5](/os/working-in-isolation/). An editor with both documents open can keep one bit for each. A bit used to mark whether a particular condition holds is often called a **flag**. Here a flag of `1` means the document has unsaved changes.
+
+For this example the editor starts with both files freshly opened. We will finish each action before starting the next, and each save will succeed. Each step below gives the flags after the action is complete. Figure 8.5 shows step 3. Follow just the first position all the way through, then come back and follow the second.
+
+<Figure
+  src="/images/os/bits/two-drafts.webp"
+  alt="Editor tabs A and B each have a dark dot. Both indicator lamps below are lit and labeled 1."
+  width={1942}
+  height={809}
+  caption={<><strong>Figure 8.5</strong> Both documents have unsaved changes. Saving A alone can clear its indicator while the reminder for B stays on.</>}
+/>
+
+1. **Open the files.** The note says `COT`. The playlist contains Rain and Wind. Each working copy agrees with its file. The pair reads `00`.
+2. **Edit A.** Change `COT` to `CAT`. Only the note has work to save. We get `10`.
+3. **Edit B.** Add Lake after Wind. Switching documents left the first edit intact. We now have two changed documents and the pair reads `11`.
+4. **Save A.** The file for the note now contains `CAT`. Lake is still waiting in the working copy of the playlist. The pair reads `01`.
+5. **Save B.** The file for the playlist now includes Lake. The pair returns to `00`.
+
+The flags are the same at the beginning and the end. Both files have changed. Someone who needs to know whether either document has ever been edited will have to look elsewhere. The editor can answer the much more immediate question of whether it should warn you before discarding one of the working copies.
+
+Now go back to the fourth step and imagine the save failed because the storage device was full. Suppose the file still holds `COT`. The editor must keep track of the fact that `CAT` needs saving. Both flags still read `1`. Clearing the first flag the moment you pressed Save would have made the editor's report unreliable precisely when you most needed the warning.
+
+There can also be a way to turn off a lamp without saving anything. Go back to step two and use Undo immediately. The note returns to `COT`. An editor that remembers where it started can recognize that the edit has been undone. The people who make Qt, a collection of software components used to build applications, give just this kind of example in their [documentation for the document change signal](https://doc.qt.io/qt-6/qtextdocument.html#modificationChanged). In their example Undo takes the document back to a state it remembers as unmodified.
+
+An editor may keep a whole history of changes to make Undo possible. It might work out the flag by consulting that history each time it needs to draw the dot. Describing the answer as one bit says how much room the answer itself needs. Finding that answer can take considerably more work.
+
+## Two readings taken a moment apart
+
+There is a small trap in the middle of the story. We drew each pair of flags together. A person visiting two desks might have to read one, walk across the room and then read the other. Each individual reading could be right and the report still misleading.
+
+Start just after you change the note to `CAT`. For the next few moments your colleague will be making a report on a slip with two squares labeled A and B. They happen to be standing beside B, so they record its value first by leaving its square empty.
+
+| Event | Actual pair | What your colleague knows so far |
+| --- | --- | --- |
+| They read B | `10` | B was `0` |
+| You add Lake to B | `11` | B was `0` |
+| You save A | `01` | B was `0` |
+| They read A | `01` | A is `0` and B was `0` |
+
+They deliver a slip with both squares empty. The labels are right. The readings are right. Yet during the entire visit there was always at least one document with work to save. The pattern `00` on the slip never occurred while your colleague was in the room.
+
+A **snapshot** of the flags would give their values as they stood together at one instant. A simple way to get one is to agree to leave both switches alone while your colleague takes the two readings. They can spend a whole minute walking between the lamps. Either order now works. As soon as they have both readings you can go back to work.
+
+This example separates two problems that often turn up together in operating systems. The circuit designer has to arrange for a single bit to be read reliably. The people writing the software also have to arrange for several readings to belong together when that is what a program needs. Even a perfect circuit for remembering each answer would faithfully keep both of the zeros on that misleading slip.
+
+## One more choice for every pair
+
+Put a third lamp at the right end of the desk. Leave its switch off at first. Every pair we could make before still works. With the new lamp at the end, the four reports now read `000`, `010`, `100` and `110`. Each has the little tail `0` telling us that the new lamp is off.
+
+Turn the third lamp on. Go through the same four pairs on the first two lamps and we get `001`, `011`, `101` and `111`. We can tell at a glance that none of these occurred in the first group. They all end in `1`.
+
+There is another way to arrange this list that shows where the extra room comes from. Start with any pair in the top row. Read the two entries directly below it. One shows the third lamp off and the other shows it on.
+
+<Figure
+  src="/images/os/bits/eight-triples.webp"
+  alt="Four columns show the pairs 00, 01, 10 and 11, each extended once with zero and once with one."
+  width={1942}
+  height={809}
+  caption={<><strong>Figure 8.6</strong> Read down a column to hold the first two positions fixed. Each new rightmost choice makes a different three-bit record.</>}
+/>
+
+Take `10` as an example. We can extend it to `100` or `101`. We have exactly the same freedom after `00`, after `01` and after `11`. There are four starting places. Each gives us two destinations. Four times two gives us eight.
+
+A new position is **independent** in the sense we need here if either value is available to us after every arrangement of the earlier positions. The two lamps wired to the same switch failed that test. After a first reading of `0` there was only one possible second reading. Adding another independently controlled lamp passes it.
+
+This is why we can predict the size of much longer lists without having to draw them. Four positions give us twice eight, or sixteen patterns. Five give us thirty-two. The next three doublings give us sixty-four, then a hundred and twenty-eight, then two hundred and fifty-six. We have reached eight positions. In Lesson 10 we will meet that group of eight bits under the name **byte**.
+
+Near the beginning of his 1948 paper [A Mathematical Theory of Communication](https://people.math.harvard.edu/~ctm/home/text/others/shannon/entropy/entropy.pdf), Claude Shannon makes the same counting argument with devices called relays, electrical switches that can have two stable positions. His example gives us a useful way to compare different kinds of memory. A row of eight such switches and a slip of paper with eight squares can each hold any of 256 patterns. The switches might be much quicker to change. The paper would be easier to put in an envelope.
+
+## Making room for a new report
+
+Back in the editor, suppose there is a long pause between asking to save a document and learning whether the save succeeded. You would like the dot beside its name to turn into a little spinning circle while you wait. We can make our desk report more useful by giving it a way to show this third condition.
+
+For the moment follow just one document. Let the editor wait for a save to finish before accepting another edit. We can give two lamps a new set of instructions.
+
+| Report | Meaning for this one document |
+| --- | --- |
+| `00` | The latest work has been saved |
+| `01` | There are changes to save |
+| `10` | A save is in progress |
+| `11` | Reserved for later use |
+
+Start with a saved copy. An edit takes us from `00` to `01`. Press Save and the editor changes the report to `10`. If the save succeeds it returns to `00`. If the save fails and the changes are still waiting, it can go back to `01`.
+
+We could do something more helpful with the failure. We could use `11` to mean that the most recent attempt to save failed and there is still work to save. That would let the editor display a warning in place of the ordinary dot. The four patterns available to two lamps can cover all four reports.
+
+Suppose we also wish to distinguish a save that is waiting its turn from one that has actually begun. That would bring the list up to five reports. Try handing out the patterns one by one. As soon as four different reports each have a different pattern, the fifth has to share one. A reader looking at that pattern would have no way to choose between its two meanings.
+
+We have a reason to pay for a third lamp even if we have no use for all eight patterns yet. We also have a reason to label the slip carefully. The report `10` used to say that A needed saving and B did not. On this new slip it says that a save is in progress for a single document. Both are good uses of two bits. Anyone reading the slip needs to know which agreement is in force.
+
+## Three bits among a file's permissions
+
+One place an operating system puts several bits to work together is in the description it keeps of a file. Think back to the music player in Lesson 5. We wanted it to be able to read the playlist. Granting it the ability to change the playlist was a separate decision.
+
+The [Linux manual for file information](https://man7.org/linux/man-pages/man7/inode.7.html) lists a group of bits called *mode bits*. Three of them describe permissions for the file's owner. We can put those three in a row on our desk. For an ordinary file we will assign them these jobs, in order from left to right.
+
+1. **Read.** A `1` gives the owner permission to read the contents.
+2. **Write.** A `1` gives the owner permission to change the contents.
+3. **Execute.** A `1` gives the owner permission to run the file as a program.
+
+A playlist that the owner reads and edits might have `110` in those positions. The first two bits are set, a common way to say that their value is `1`. The third is clear, meaning its value is `0`. Clear the middle bit and the pattern becomes `100`. The change leaves the permission to read exactly as it was.
+
+Consider a different file, a program that the owner reads and runs. Its three bits might be `101`. The middle bit is clear, so the owner's permissions leave out writing. The two outer bits are set. We can pick out any one of the three answers by going straight to its position.
+
+These three bits are only part of the information Linux uses. There are separate bits for a group and for others. The system has to know who is trying to open the file, and additional rules can limit what happens. Giving a playlist an execute bit would certainly do nothing to turn a list of song titles into a working program.
+
+What we can recover from `101` is quite precise once we know which three positions we are looking at. Even a reader who knew that exactly two permissions were set would still have three possibilities to consider, `110`, `101` and `011`.
+
+## A lamp that goes dark by mistake
+
+Sometimes there is a good reason to leave most of the patterns unused. Suppose the most important thing your colleague needs to know is whether you have work left to save in one document. A bulb has been going out unexpectedly. You would like your colleague to get the right answer even if one lamp gives the wrong reading. Assume they always wait until you have finished setting all the switches.
+
+Try two lamps first. Send `00` for no changes and `11` for changes. If your colleague sees `01` or `10`, they know something has gone wrong. If a fault can make a lamp either dark or lit, there is a difficulty with deciding what to do next. A reading of `01` might have started as `00` with the second lamp wrongly lit. It might have started as `11` with the first lamp wrongly dark. The fault is detectable. The intended value is still in doubt.
+
+Now use all three lamps to repeat the same bit. Our only intended reports are `000` and `111`. The middle lamp in the picture has gone dark. Start with the report the sender wanted to give, then look at what actually reaches the reader.
+
+<Figure
+  src="/images/os/bits/failed-lamp.webp"
+  alt="Three lit bulbs show 111. A dark middle bulb changes the reading to 101."
+  width={1942}
+  height={809}
+  caption={<><strong>Figure 8.7</strong> If the writer repeats a single bit three times, two surviving lights can outvote one faulty lamp. This works because the writer gave up other messages.</>}
+/>
+
+The editor has unsaved work, so the sender chose `111`. Your colleague sees `101`. Two lamps say `1` and one says `0`. Taking the **majority**, the value that occurs more often, gives the intended answer of `1`.
+
+Here is why that works whenever at most one reading is wrong. Start with three copies of the same value. Even after we lose the use of any one copy, the two other copies still agree with the sender. The same reasoning works if one of three dark lamps lights up by mistake. There will still be two zeros.
+
+The limit matters. If two lamps go dark in a row that should read `111`, your colleague might see `100`. Following the very same rule gives `0`. A single failure of a shared power supply could make all three lamps go dark together. The reader would see a perfectly ordinary `000`.
+
+We spent three positions on one answer and gained the ability to correct one wrong reading. With the permissions we spent three positions on three separate answers. Every possible pattern made sense there. A wrong reading in the middle of `111` would produce the entirely plausible permission pattern `101`, leaving no clue in the pattern itself that anything had gone wrong.
+
+## Five sheets of paper and two lights
+
+Leave the lamps showing `101`. The person counting lights down the hall sees two. Someone reading the owner's permissions sees read and execute. Someone expecting three copies of a single bit sees a vote for `1`. We can give the same lamps one more job without touching a switch.
+
+Suppose you are keeping track of how many sheets of paper are left on the desk. You have five sheets. Put four in a stack and leave the last one beside it. Give the left lamp a label saying *four sheets*, the middle one *two sheets* and the right one *one sheet*. A lit lamp counts its labeled amount. A dark lamp contributes nothing.
+
+<Figure
+  src="/images/os/bits/weighted-lamps.webp"
+  alt="The lit, dark and lit bulbs of 101 stand above the weights 4, 2 and 1."
+  width={1942}
+  height={809}
+  caption={<><strong>Figure 8.8</strong> The two lit lamps contribute four and one. Under this rule the pair of lights can report a stack of five sheets.</>}
+/>
+
+Read the numbers assigned to the lit lamps. The left one accounts for the stack of four. The right one accounts for the single sheet. We have no separate pair to account for, so the middle lamp is dark. Four plus one makes five.
+
+The old count of two lights is still right. It tells us how many lamps are making a contribution. The new count of five sheets depends on **place value**, the amount a digit contributes because of where it sits. Move the light from the left lamp to the middle one. We now have `011`. There are still two lights, yet the report now accounts for only three sheets, a pair and a single.
+
+At the beginning of the lesson one lamp could tell us that a document needed saving even if we had added ten pages. We now have a way to start keeping track of a quantity as well. It takes a rule assigning a value to each position and enough positions to cover the quantities we want to report.
+
+In [**Lesson 9**](/os/binary-place-value/) we will start with the way we already write numbers in everyday life. We will see where the labels four, two and one come from and how someone given just the number five can work out the pattern `101` from scratch.

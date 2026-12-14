@@ -97,6 +97,7 @@ const osSchema = (collection: string) =>
     .object({
       title: s.string().min(1).max(160),
       slug: s.slug(collection),
+      lessonNumber: s.number().int().positive().optional(),
       date: s.isodate(),
       summary: s.string().min(1).max(320),
       draft: s.boolean().default(false),

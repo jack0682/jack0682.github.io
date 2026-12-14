@@ -1,6 +1,7 @@
 ---
 title: "Isolation and Protection"
 slug: working-in-isolation
+lessonNumber: 5
 date: 2026-12-15
 summary: "An editor and a music player can read the same playlist. Follow a single new title through private memory, file permissions, a save, and a reload to see exactly what each app can change."
 ---
@@ -228,4 +229,4 @@ There is a subtle requirement here. The service must check the number and commit
 
 At the start of the lesson, one mistaken volume change threatened a line of text. Separate address spaces limited the places that write could reach. The permission on the playlist let us choose a route for the finished text to reach the player. When we gave both programs the power to save, we needed an additional rule about how to combine their work. For each problem we could name the exact operation that needed a constraint.
 
-One assumption has quietly made every successful reload useful. The editor and the player agree that one line stands for one song. Imagine a player that expects a recording's full filename on every line. It can read all four letters of Rain and still fail to find `Rain.wav`. **Lesson 6** follows a document into two apps to separate what the operating system promises when a read succeeds from what the apps need to know to understand the result.
+One assumption has quietly made every successful reload useful. The editor and the player agree that one line stands for one song. Imagine a player that expects a recording's full filename on every line. It can read all four letters of Rain and still fail to find `Rain.wav`. [**Lesson 6**](/os/file-interfaces-and-formats/) follows a document into two apps to separate what the operating system promises when a read succeeds from what the apps need to know to understand the result.

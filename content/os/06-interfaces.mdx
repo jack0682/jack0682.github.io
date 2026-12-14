@@ -1,0 +1,295 @@
+---
+title: "File Interfaces and Formats"
+slug: file-interfaces-and-formats
+lessonNumber: 6
+date: 2026-12-15
+summary: "A music player reads every letter of a playlist and still cannot find the first song. Follow the same file operations in a text editor and a picture viewer, right down to the numbers that give two pixels their colors."
+---
+
+A music player reports that it cannot find Rain. The text editor beside it shows Rain on the first line of `playlist.txt` and Wind on the second. Both programs have just read the entire file. The operating system gave them the same contents, right down to the line break between the two titles.
+
+Look at the name the player went looking for, then at the two names in the music folder.
+
+<Figure
+  src="/images/os/interfaces/missing-extension.webp"
+  alt="An editor lists Rain and Wind. Two recordings in the music folder are named Rain.wav and Wind.wav."
+  width={1942}
+  height={809}
+  caption={<><strong>Figure 6.1</strong> The four letters in the first line are intact. A player that treats the line as a complete filename will look for Rain and miss Rain.wav.</>}
+/>
+
+In [Lesson 5](/os/working-in-isolation/), the player could look up a song by title. Its music library had an entry for Rain that led to a recording called `Rain.wav`. This morning you have opened the list in a different player. It takes each line as the exact name of a file in the music folder. It has looked for a file called `Rain`. There is no such file.
+
+These players agree on how to ask the operating system for the contents of a file. Those common rules make up a **file interface**. The players disagree on how someone preparing a playlist should write down a song. The rules for recording the entries and interpreting them make up the **file format**. We can follow the player all the way to the missing song and find the precise place where the difference matters.
+
+## The work behind the Open button
+
+You choose Open, pick `playlist.txt` and expect the songs to appear in the right order. The player has to carry out several operations to get that far. One of those operations is also called *open*. It can finish before the player has seen a single letter of the first title.
+
+Imagine pausing the player just after that operation succeeds. It has a way to refer to the file in a later request. It could go on to read the whole file. It could read just enough to prepare the first song. It could even close the file immediately because you picked another playlist while it was getting ready. All three choices are still available.
+
+An **interface** describes how one participant can make use of something another provides. You already know one kind of interface well. The player's buttons give you a way to tell it which song to play and how loud to make it. You can learn what to expect from those controls without knowing how the player prepares sound for the speakers.
+
+There is another interface between the player and the operating system. The player makes requests by running instructions. For each operation, the people who write the player need to know what information to supply, what answers can come back, and what will have changed when an answer arrives. Together those rules let them plan the next request.
+
+Suppose the rules told us only that reading four letters of Rain would give us those four letters. The player wants the rest of the list too. If the next read starts at the beginning again, the player will need to tell the system how far it got. If each read moves a position forward, the player can simply ask for more. A rule about what changes between requests can be just as valuable as a rule about the answer itself.
+
+We will use ordinary files on a computer running Linux. Both programs have permission to read the playlist and the player can read the recordings. Nobody changes the files or their names while we follow the reads. We will give the programs a small amount of space for each request so we can see what carries over from one to the next.
+
+## A number for an open file
+
+First let the editor make a little preview of the beginning of the list. It knows the folder you chose and the name `playlist.txt`. Together these give it a path to the file, as in [Lesson 3](/os/files-and-devices/). It asks the operating system to open that path for reading. It wants an existing file and gives no instruction to create one if the name is missing.
+
+The system follows the path and checks the requested access. On success it gives the editor a **handle**, a reference the editor can use to identify what it opened. On Linux this can be a small whole number called a **file descriptor**. Suppose the editor gets 3.
+
+Follow the number through the preview. The name of the playlist appears in the first request. After that the editor can say which open file it means just by supplying 3.
+
+<Figure
+  src="/images/os/interfaces/closed-descriptor.webp"
+  alt="A ticket marked 3 is crossed out between playlist.txt and four memory cells spelling Rain."
+  width={1942}
+  height={809}
+  caption={<><strong>Figure 6.2</strong> Closing descriptor 3 ends access through that number. The editor can still display the four bytes it has already copied.</>}
+/>
+
+For its read, the editor sets aside room in its own memory. It tells the system where that space begins and how much it can hold. The system uses the descriptor to find the open file and puts the bytes it reads into that space. In this example the editor receives the letters of Rain. It also gets a count of how much arrived. The letters and the count will do different jobs in a moment.
+
+The editor has enough for its preview. It asks the system to **close** descriptor 3. Once that succeeds, the editor has given up this way of reaching the file. It still has the letters in its own memory. Leave the preview on screen for a minute and the editor can draw Rain again whenever another window moves out of the way.
+
+Now suppose you preview `note.txt` too. The system is free to issue 3 again. If it does, the editor's next read using 3 will take information from the note. Saving the number 3 in a list of recent documents would be a poor way to find the playlist tomorrow.
+
+The Linux descriptions of [open](https://man7.org/linux/man-pages/man2/open.2.html) and [close](https://man7.org/linux/man-pages/man2/close.2.html) give the rules for this use and reuse of a number. The number has meaning within a particular running program and for a particular interval of time. The editor can keep the preview for far longer.
+
+## Four places to put nine bytes
+
+Let the player open the playlist for itself. This time we want both songs. To follow the count a read gives back, we need a unit smaller than a song or even a line.
+
+A **byte** is a unit of information that on this computer can hold any one of 256 values. The file contains a sequence of these values. A **character encoding** tells the reader how to recover characters from the sequence. Our playlist uses [UTF-8](https://www.rfc-editor.org/rfc/rfc3629.html). Each letter in Rain and Wind takes one byte in this encoding.
+
+Between the two words the editor saved a single character called a **line feed**, often written LF. That takes one byte too. In the editor you see its effect when the W appears at the left edge of a new line. In our account of the file we need to count the space it occupies even though it leaves no mark like a W.
+
+Assume the file ends immediately after the d in Wind. We have four bytes for Rain, one for the line feed and four for Wind. The length is nine bytes. The name `playlist.txt` takes up none of those nine places.
+
+The player sets aside four bytes of memory to receive data. This temporary space is a **buffer**. For each read it asks for as many as four bytes. Read the results in order, keeping in mind that LF stands for one value.
+
+<Figure
+  src="/images/os/interfaces/short-final-read.webp"
+  alt="Three groups of tiles contain Rain, a line feed followed by Win, and a single d."
+  width={1942}
+  height={809}
+  caption={<><strong>Figure 6.3</strong> The line feed occupies one place even though its label has two letters. The last group contains just one byte of the four requested.</>}
+/>
+
+1. The first read fills the buffer with `Rain`. The count is 4. The player keeps a copy of those letters before it uses the space again.
+2. The next read brings the line feed followed by `Win`. The count is 4 again. We have now accounted for eight bytes of the file.
+3. The third read brings just `d`. The count is 1. The system has reached the end of the nine bytes.
+4. The player asks for up to four more bytes. This time the count is 0.
+
+There is a small trap in the third read. The player gave the system four places to put data. Only the first place received anything new. Suppose the other three still contain the W, i and n from the previous read. A player that took all four places every time would add `dWin` to the text it already had. Its second song would be `WindWin`. Every letter in that extra Win really did come from the file, one request earlier.
+
+The returned count tells the player exactly which part of the buffer belongs to this answer. Even if the player knows nothing about songs, it can use that count to keep an exact copy of the file.
+
+## A line can take several reads
+
+The first read ends so neatly after Rain that a programmer might be tempted to play the song right away. At that instant the player has yet to see what follows the n. A playlist that began with Rainbow would have given it exactly the same first answer.
+
+On the next read the line feed settles the matter. The player can finish the first entry. It also has three letters of the next entry, so it puts them aside. The third read adds the d. Our two players both accept a final entry that runs right up to the end of the file. When the fourth read returns zero, they can finish the second entry too.
+
+There are two rules at work in that last step. For the ordinary file we opened, when we ask for a positive number of bytes at the end, the [Linux read operation](https://man7.org/linux/man-pages/man2/read.2.html) returns zero. Our playlist convention says what to do with a few letters waiting for a line break when that happens. Another format might require a special mark at the end of every entry. A reader for that format could report an unfinished entry at exactly the same point.
+
+There is a reason to make that fourth request even after a short answer. The size we give the system is an upper bound. A successful read can deliver fewer bytes than requested for several reasons. For example, when reading from a pipe that carries data between programs, a notification called a signal can interrupt the read after some bytes have arrived. The system can return the amount so far. A reader that needs the entire file keeps going after a positive count. It also has to distinguish an error from the zero that indicates the end. If our third request had reported an error, the player would have little basis for announcing a song called Win.
+
+Give the player room for six bytes instead. A possible first answer now contains Rain, the line feed and W. The next contains `ind`. A final request returns zero. The player has finished the first entry one request earlier and had to keep only a single letter of the second across that boundary. We still hear the same two songs if the player knows how to find them. The person preparing a playlist can choose where to end a title without knowing how much room the player has for a read.
+
+Many programs use a **library**, a collection of instructions other people have already written for common tasks. A library can offer the player a convenient operation such as reading one line. In the six-byte example, it could give the player the first line and quietly keep the W for the next call. The [Python library for working with files](https://docs.python.org/3/library/io.html) gives examples of services like this, including keeping extra data in a buffer and turning bytes into characters. The people writing a player can work in lines while the operating system continues to work in bytes.
+
+## Two starting places in one file
+
+Put the preview aside. Now open the whole playlist in the editor and the player at about the same time. Each asks the system to open the file separately. Let the editor take the first turn and read four bytes. Pause it there, just before it would receive the line feed. The player has finished opening the file and has yet to ask for any data.
+
+Trace the two positions against the same row of bytes.
+
+<Figure
+  src="/images/os/interfaces/separate-positions.webp"
+  alt="One marker sits after Rain in the editor. A second marker sits before the R in the player."
+  width={1942}
+  height={809}
+  caption={<><strong>Figure 6.4</strong> With two independent opens, the next byte for the editor is a line break. The player still has the whole first line ahead of it.</>}
+/>
+
+A **file offset** counts the number of bytes before a position in the file. At the start the offset is zero. The editor's read returned four bytes, so its next read starts at offset 4. The player's offset is still zero. It will get the R at the beginning of Rain.
+
+On Linux each of our two opens created a separate record in the operating system. The record includes the current offset. A descriptor gives a program a way to refer to such a record. The [Linux account of open files](https://man7.org/linux/man-pages/man2/open.2.html) calls this record an *open file description*. Two records can point to the same playlist and hold different positions.
+
+Suppose the editor now reads all five remaining bytes and closes its descriptor. The player can take a minute to get around to its own first read. During that minute the editor can even move the caret to the end of Wind. All the information needed for that movement is already in the editor. The player will still start with Rain.
+
+For a comparison, imagine a design with just one position attached to the playlist itself. Reading a preview in the editor would move that position forward four places for everyone. The player's first read would then begin with a line break. Two programs could change each other's results even if both had permission only to read. Independent opens let each make progress at its own pace.
+
+The word *independent* matters here. Linux also gives programs ways to share a reference to one open file description. Reads through those references can move a common position. And even with independent positions, both readers in our example still reach the same stored contents. We held those contents fixed from the start. Opening twice gives us no reason to expect two private copies of the song list.
+
+## From four letters to a missing recording
+
+We can now describe the failure we saw in the player down to the operation that failed. Give both players the complete nine bytes, let each make its two entries and have each close its playlist descriptor. At this point the two programs could show identical lists of songs on the screen.
+
+The player from Lesson 5 takes the four characters of Rain to its music library. Here the word *library* refers to a collection of music. The collection includes a record pairing the title Rain with the filename `Rain.wav`. The player uses that second name to ask the operating system to open the recording in the music folder. The request succeeds.
+
+The other player uses the four characters directly. It asks the operating system to open `Rain` in the same folder. Our example folder has just two entries for recordings, `Rain.wav` and `Wind.wav`. Neither has the exact name the player supplied. The system reports that it could not find the requested file.
+
+By the time the second player reports trouble, it has made two quite different requests to open a file. Its first request succeeded. Its second failed. A message that gives the missing name, perhaps “Could not find Rain in Music,” tells us much more than “Could not open playlist.”
+
+Change just the first line of the saved list to `Rain.wav`. The second player can now find the first recording. Leave the music library arranged by title, with an entry under Rain and none under Rain.wav. The first player now has trouble. It looks for a song whose title includes the period and all three letters after it.
+
+Both versions of the list are easy for a person to read. Both follow the rule about separating entries with a line feed. Even agreement on the characters in every entry leaves room for a disagreement about what each entry means. For two programs to exchange playlists reliably, the person writing the list needs to know which kind of name the reader expects.
+
+A picture offers a particularly good way to see how much meaning a format can give to a short piece of text. We can fit an entire picture on four lines.
+
+## A picture you can read in a text editor
+
+The file is called `pair.ppm`. We will open it in the same plain text editor and in a picture viewer that understands a format called **PPM**, short for Portable Pixel Map. The [Netpbm description of PPM](https://netpbm.sourceforge.net/doc/ppm.html) includes a version called *plain PPM*. It lets us write the colors of a picture with ordinary digits and spaces.
+
+Plain PPM uses a character encoding called ASCII. For the letters, digits, spaces and line feeds in our example, ASCII and UTF-8 give exactly the same bytes. An editor set to read UTF-8 can handle the file as it stands.
+
+Here is the entire file as the editor displays it. There is a line feed at the end of each line, including the last one.
+
+```text
+P3
+2 1
+255
+255 0 0 0 0 255
+```
+
+The viewer has enlarged the picture enough that you can see its two parts. Start with the two numbers on the editor's second line and compare them with the shape of the picture.
+
+<Figure
+  src="/images/os/interfaces/plain-pixmap.webp"
+  alt="Four lines of P3 text specify a width of two, a height of one and two triples for red and blue."
+  width={1942}
+  height={809}
+  caption={<><strong>Figure 6.5</strong> Read the last line in groups of three. The first group supplies the left pixel. The second supplies the hatched pixel, shown here in place of blue.</>}
+/>
+
+A **pixel** is one position in a grid of colors that make up an image. Our picture has two positions across and one down. The two numbers give those dimensions in that order, width first and height second. A viewer can use many tiny dots on your screen to show each of the two pixels when you zoom in.
+
+The first line, `P3`, tells a PPM reader that it should expect the plain version of the format. The third line gives the largest allowed value for any one part of a color. Together these first three lines form the **header**, the information at the beginning that tells the reader how to make sense of what comes next.
+
+Each pixel gets three numbers in a particular order. The first gives the amount of red, the next green and the last blue. In this image 0 means none of that color and 255 means its largest value. The reader starts at the left of the top row.
+
+* The first three numbers are `255 0 0`. Red is at its maximum. Green and blue are both zero. The viewer puts red on the left.
+* The next three numbers are `0 0 255`. Only blue is at its maximum. The viewer puts blue on the right.
+
+Notice how much work the reader did with a single space between two zeros. It had already collected three numbers, so the zero after that space belonged to the next pixel. Every space on the last line looks the same in the editor. The instruction to collect numbers in threes comes from the format.
+
+## Changing the shape without touching the colors
+
+In the editor, change the second line from `2 1` to `1 2`. Leave every space and every number on the last line alone. Save the result and let the viewer read the file again. This time watch where it puts the second pixel.
+
+<Figure
+  src="/images/os/interfaces/row-width.webp"
+  alt="The pair marked 2 1 places red beside blue. The pair marked 1 2 places red above blue."
+  width={1942}
+  height={809}
+  caption={<><strong>Figure 6.6</strong> The width tells the viewer when to begin a new row. Red still comes first in both pictures.</>}
+/>
+
+With a width of one, the viewer finishes the first row as soon as it places the red pixel. The height of two tells it there is another row. It takes the next three numbers and places blue at the beginning of that row, immediately beneath red.
+
+In the editor, both sets of color numbers still sit on a single line. The viewer has made two rows out of them. We can also go the other way. Restore `2 1` in the header and put a line break between the two groups of color numbers. The last part of the file now looks like this.
+
+```text
+255 0 0
+0 0 255
+```
+
+Plain PPM allows a line break to separate those numbers. The viewer takes the first three and places red on the left. The width is two, so there is still one place left on that row. The viewer reads past the line break and puts blue on the right. We have two lines of text describing one row of pixels.
+
+It helps to bring back the playlist for a moment. Put a line break into the middle of Wind, after the i. A player following our convention gets two entries, Wi and nd, where it previously had one. The text editor responds to a line break in just the same way in both documents. Only a reader that knows the format can tell whether a new entry has begun.
+
+There is a useful consequence for anyone comparing files. Suppose each line feed takes one byte as before. We have replaced one space with one line feed. The file has exactly the same length as before and the two versions differ at just one position. A comparison of the bytes will find the difference even though the dimensions and every pixel color agree. A program that promises to preserve every detail of your file has a different job from one that promises to preserve the picture.
+
+## When the file ends too soon
+
+Return to the version with a red pixel on the left and a blue pixel on the right. Suppose someone sends you a copy. The editor opens the copy without complaint. The viewer says it cannot finish reading the image.
+
+The copy still has `P3`, the dimensions `2 1` and a maximum of 255. Look along the last line, counting out groups of three. This copy has a line feed after its fifth number and ends there.
+
+<Figure
+  src="/images/os/interfaces/incomplete-pixel.webp"
+  alt="One complete triple reads 255, 0, 0. The next has two zeros and a dashed empty slot with a question mark."
+  width={1942}
+  height={809}
+  caption={<><strong>Figure 6.7</strong> The second pixel still needs its blue component. A read that reports the end of the file cannot supply the missing value.</>}
+/>
+
+The viewer can work out how many values it needs before it even sees the colors. Two positions across and one down give two pixels. Each requires three values, so it needs six values in all. The whole last line now reads `255 0 0 0 0`. The first three values give us red. The next two are both zero. The viewer knows how much red and green the second pixel should have. It has no value for blue.
+
+We happen to remember the original. Imagine what the viewer could establish from this copy alone. If the missing value had been 0, the second pixel would have been black. If it had been 255, the pixel would have been blue. Both possibilities agree with every number that arrived. A viewer might fill in black to offer a preview. It would be guessing.
+
+In our example the system gave each program every byte of the copy. The final read, asking for more bytes, returned zero. That is exactly what a successful read at the end of this file should do. The viewer's complaint comes from comparing what the header led it to expect with what it actually received.
+
+Now change how the viewer came to have five numbers. Suppose the file on the drive is complete and the viewer gets an error from the operating system on the read that should bring the sixth value. The viewer still lacks the information to draw the second pixel. This time it has evidence of trouble obtaining the bytes. A later attempt might even succeed with the file exactly as it stands.
+
+Those two histories could leave an identical blank area in the viewer. A report that distinguishes “expected six color values, found five at the end of the file” from “could not read the rest of the file” preserves information a person might need to recover the picture. Even the first report leaves a little uncertainty. The header itself could be mistaken. The viewer knows the parts disagree. It takes evidence from outside this copy to tell us which part to change.
+
+## Six numbers can take six bytes or sixteen
+
+The editor did especially well with our picture because we chose a format that lets us see all the color values as text. There is another common way to write a PPM picture. Comparing the two will help explain what happens when someone tries to open a photograph in an editor.
+
+Start again with the complete horizontal picture. Count the bytes in just the last line of the plain version, `255 0 0 0 0 255`, including its final line feed.
+
+* The two occurrences of 255 take three digits each. That gives us six digits.
+* The four zeros between them add four more digits. We have ten digits altogether.
+* Five spaces separate the six numbers. With one line feed at the end, we have sixteen characters.
+
+The digits, spaces and line feed here each take one byte. Those sixteen bytes let the editor draw a line that a person can read. To recover the first color value the viewer takes the digit 2 in the hundreds place, the 5 in the tens place and the 5 in the ones place. Together they give two hundred plus fifty plus five.
+
+Yet a single byte on this computer can already hold the value 255. The *raw* version in the [PPM specification](https://netpbm.sourceforge.net/doc/ppm.html) makes use of that fact. For our maximum of 255, the part describing the colors consists of six bytes. The first byte has value 255, the next four have value zero and the last has value 255. The reader already knows how much space each value takes. It needs no spaces between them.
+
+The raw version begins with `P6`. The width, height and maximum are still written in digits. After the single line feed we have chosen to end that header, the viewer changes the way it reads. The next byte gives the first red value directly. The beginning of the file told the viewer when to change rules.
+
+An editor trying to read this whole file as UTF-8 faces a difficulty. It can display the header perfectly. The [rules for UTF-8](https://www.rfc-editor.org/rfc/rfc3629.html#section-1) exclude the byte with value 255 from every valid sequence of text. An editor that checks the encoding strictly can stop there, even with the entire file sitting in its memory. A viewer that supports raw PPM can use that very byte to draw the brightest red in our picture.
+
+## Opening the photograph from the lake
+
+Think back to `lake.jpg`, the photograph we copied to an external drive in Lesson 3. You might see a small picture of the mountain and its reflection in the file manager. You might also see a number giving the size of the file. These two pieces of information come from quite different kinds of work.
+
+To report the file's length in bytes, a program can ask the operating system for [information it keeps about the file](https://man7.org/linux/man-pages/man3/stat.3type.html). To make a fresh miniature of the picture from the full image, a program needs to recover the appearance of the mountain and lake. The JPEG format takes considerably more work to read than either of our little PPM files.
+
+A photograph can have millions of pixels. **Compression** gives us ways to describe an image in less space. Imagine a very simple description for a stretch of cloud that says to repeat one shade of white for the next fifty places. A reader for that imaginary format could fill fifty places with the help of a single color and a count. Our raw PPM reader would have expected three separate color values at every place.
+
+JPEG has its own methods for representing the details of an image compactly. The [JPEG standard](https://www.w3.org/Graphics/JPEG/itu-t81.pdf) describes how to read dimensions and recover image information from compressed data. The part of a program that does the work of recovering a picture is often called a **decoder**. A picture viewer and a file manager can both use the same library of decoding instructions, even if one fills the screen with the result and the other draws a tiny preview.
+
+Imagine an editor that agrees to try any file you choose. It asks to open the photograph, reads the bytes into memory and closes its descriptor. It can get through all three operations successfully. It then tries to interpret the bytes as text. Depending on the editor, you might see a warning, a scattering of familiar letters among strange marks, or places where the editor has substituted a symbol for something it could not read.
+
+The editor can leave the original photograph untouched throughout this attempt. The danger comes if someone saves the text over the original. Several different unreadable sequences might have turned into the same replacement symbol. Even if the editor writes that symbol perfectly, the new reader has no way to work backward from it to the original bytes. This is one reason a file manager can make a faithful copy of a photograph more easily than a person could by selecting everything in a text editor and pasting it into a new document. The copying program can preserve every byte, even one for which the editor has no character to show.
+
+## The name that chooses an app
+
+There is still a familiar experience to explain. Double-click a file called `pair.ppm` and a viewer might appear. Change the name to `pair.txt`, double-click again and you might find yourself looking at four lines in the editor. The change seems dramatic enough to have turned the picture into a page of text.
+
+Take our original plain PPM file with its two pixels side by side. The two squares on each page below stand for the same two pixels. A simple rename in the same folder leaves every byte in place, including the opening `P3`.
+
+<Figure
+  src="/images/os/interfaces/renamed-image.webp"
+  alt="Two page icons named pair.ppm and pair.txt contain the same two adjacent shaded squares."
+  width={1942}
+  height={809}
+  caption={<><strong>Figure 6.8</strong> Renaming the picture can change which app opens it. A reader that understands the P3 contents can still recover both pixels.</>}
+/>
+
+The **filename extension** is the part at the end of a name such as `.ppm` or `.txt`. A file manager can use it as a clue when choosing an app. A system might keep a preference for pictures to open in one program and text documents in another. Under a rule based on the extension, the same double-click now starts a different program.
+
+Other clues are available too. A program can inspect the beginning of a file for a pattern associated with a particular format. The [shared file type rules used by several desktop environments](https://specifications.freedesktop.org/shared-mime-info/latest/ar01s02.html) describe ways to match both names and contents. The result you see can depend on which clues your system uses and which apps you have chosen for each kind of file.
+
+Suppose we tell our viewer explicitly to read `pair.txt` as PPM. This viewer accepts any filename. It finds `P3`, the same width and height as before, and the same six color values. It draws red on the left and blue on the right. If we ask the editor to open the file under its old name after changing it back, it can still give us four lines of text.
+
+For a real **conversion**, let the viewer save a new copy in raw PPM. It has to write `P6` and use six bytes for the colors in place of the sixteen we counted. We could give both versions names ending in `.ppm`. A change in the name can leave the contents alone, and a change in the representation can leave the extension alone.
+
+## What the next reader will find
+
+We can now place several very different outcomes behind a single Open button. A program can fail to get a handle for a file. It can get the handle and run into trouble during a read. It can obtain the complete contents and discover that a picture lacks a color value. It can even understand every entry in a playlist according to its own rules and ask for a recording that nobody put in the music folder.
+
+The operating system can give the editor, the player and the viewer the same way to open a file, read pieces of it and close it. That common interface is useful precisely because the next step belongs to the reader. A new picture format can put an entirely different meaning on the first four bytes. The people writing its decoder can still rely on the rules that let our player collect the letters of Rain.
+
+Return to the little note from [Lesson 2](/os/editing-and-saving/). The editor has opened `note.txt`, read the six letters of `spring` and closed its descriptor. The caret is just after the g. You type a space followed by `rain`. Now the editor has eleven characters to show you. Another program that opens the saved file still gets six.
+
+This time we know the two readers agree on the format. We can account for every byte each would need. To get the longer line into the hands of a fresh reader, we have to follow the work in the other direction. [**Lesson 7**](/os/a-document-from-key-to-disk/) follows `spring rain` from the keys on your desk through a save and into a newly opened document.

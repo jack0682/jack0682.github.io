@@ -3,7 +3,12 @@ import { osLessons, osLessonsKo } from "#content";
 function published(entries: typeof osLessons) {
   return entries
     .filter((lesson) => !lesson.draft)
-    .sort((a, b) => a.date.localeCompare(b.date) || a.slug.localeCompare(b.slug));
+    .sort(
+      (a, b) =>
+        (a.lessonNumber ?? 0) - (b.lessonNumber ?? 0) ||
+        a.date.localeCompare(b.date) ||
+        a.slug.localeCompare(b.slug),
+    );
 }
 
 export const lessons = published(osLessons);
@@ -16,7 +21,12 @@ if (lessons.some(({ slug }) => slug === "ko")) {
 // The language switch pairs sections by their position within a lesson.
 for (const translation of koreanLessons) {
   const original = lessons.find(({ slug }) => slug === translation.slug);
-  if (!original || original.date !== translation.date || original.toc.length !== translation.toc.length) {
-    throw new Error(`Check the English lesson, date and sections for ${translation.permalink}`);
+  if (
+    !original ||
+    original.lessonNumber !== translation.lessonNumber ||
+    original.date !== translation.date ||
+    original.toc.length !== translation.toc.length
+  ) {
+    throw new Error(`Check the English lesson, number, date and sections for ${translation.permalink}`);
   }
 }

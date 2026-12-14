@@ -1,0 +1,280 @@
+---
+title: "A Document from Key to Disk"
+slug: a-document-from-key-to-disk
+date: 2026-12-15
+lessonNumber: 7
+summary: "Follow spring rain from a keystroke to a file you can open after a power failure. See how the editor chooses a version, how the operating system replaces a name, and why two readers can still get different words."
+---
+
+You have just typed `spring rain` and pressed Save. A separate preview app opens `note.txt` beside the editor. It shows `spring`. The computer is working perfectly. In a moment the editor will finish saving, and even then the preview has a good reason to keep showing just the first word.
+
+<Figure
+  src="/images/os/document/two-views.webp"
+  alt="The editor displays spring rain while a preview of note.txt displays only spring."
+  width={1938}
+  height={812}
+  caption={<><strong>Figure 7.1</strong> The new word has reached the screen. A fresh reader still finds the shorter version under the saved name.</>}
+/>
+
+The editor decides which words belong in the file. The operating system gives the editor a way to change what the name `note.txt` leads to, checks its authority to make that change, and shares the computer with the preview while the work is under way. The storage device has the physical job of keeping a record that can survive the loss of power. These jobs take time. The preview has managed to open the file somewhere in the middle.
+
+We can work out which step in the save matters for that preview. We will follow the note through one afternoon, then open it again the next morning. Along the way we will give the preview a curious advantage. It can open the file today, wait until the editor reports success, and only then begin reading. Even with that delay, it can get the old word.
+
+## The first time the editor opens the note
+
+Yesterday you saved six lowercase letters in a file called `note.txt` in Documents. There is no line break after the g. The file is on a drive inside your computer. For the moment only the editor can change the note. We have turned off automatic saving and recovery, just as we did in [Lesson 2](/os/editing-and-saving/).
+
+Start the editor with a blank window. The letter s appears in plenty of places on this computer. The editor has an s in its Save menu. Somewhere in the music library is a song with an s in its title. To get the right six letters into the blank window, the editor needs a starting point that picks out this particular file.
+
+You choose Documents and then `note.txt`. The editor asks the operating system to open the file at that location for reading. A folder, also called a **directory**, keeps track of names and what they refer to. The operating system looks up the name in the chosen directory, checks access along the way and, if the request succeeds, gives the editor a **handle**. This is a reference the editor can use to ask for work on the file it just opened.
+
+From here on we will use a local Linux file system for details that vary between computers. On Linux the handle our editor uses is a small number called a **file descriptor**. Suppose the editor gets 5. The operating system has a table for this process in which entry 5 now leads to the open file. The editor can say, in effect, “Read from 5.” The [Linux description of opening a file](https://man7.org/linux/man-pages/man2/open.2.html) explains how this reference continues to work even if the name later changes.
+
+The editor reads until it reaches the end, interprets what it received as plain text and builds a working copy in its own memory. It closes descriptor 5. The editor remembers the location in Documents for a future save. It also keeps the six characters for editing. They are useful for different reasons. We could still select the last three letters if someone took away the editor's record of the location. We would have to supply a destination the next time we wanted to save.
+
+## A letter can have two destinations inside one window
+
+The editor has a Find box at the top and a large area for the document below it. Both can accept letters. Begin with `spring` in the document, an empty Find box and no text selected. For a moment, skip the space we will eventually want between the two words. Follow just the r key.
+
+When your finger presses the key, the keyboard reports a change. When your finger lifts, it reports another. The [Linux input event documentation](https://docs.kernel.org/input/event-codes.html) distinguishes a press, a release and a repeat. An ordinary quick tap gives the system more than one fact about the key. The editor still inserts just one r.
+
+With the keyboard layout we are using, no Shift key held down and no special input method active, the tap supplies a lowercase r for text entry. The desktop's input software routes keyboard input to the editor window. Inside the window the editor and its interface software keep track of which part is ready for typing. This is a more precise use of **focus** than choosing between the two apps in [Lesson 1](/os/computers-and-operating-systems/).
+
+Compare the ends of the two lines of text in Figure 7.2. In each case you clicked once inside the editor before touching the r key. Only the place you clicked differs.
+
+<Figure
+  src="/images/os/document/input-focus.webp"
+  alt="The left document ends in springr. On the right the document says spring and the Find field contains r."
+  width={1942}
+  height={809}
+  caption={<><strong>Figure 7.2</strong> Both keystrokes reach the editor. The selected field determines whether the letter changes the document or the search.</>}
+/>
+
+Click just after the g and the document becomes `springr`. Click in Find and the editor searches for r. It can highlight the third letter of `spring`, giving you a visible change in the document area even though all six characters are intact. If we saved the entire document in the second case, the result would still have six letters. The r in Find belongs to the search.
+
+Now return to the original six letters, put the caret after the g and type the space followed by r, a, i and n. The editor advances the caret after each insertion. It remembers enough about the changes to let you undo them. It also prepares a new picture of the line for the display. The screen can show the whole phrase while the file in Documents is still six letters long.
+
+We have already made two choices about input. The desktop delivered the tap to the editor. The editor gave it a purpose within that window. Neither required a decision about where the letter would live on a drive.
+
+## The song between the space and the r
+
+There is a song called Wind playing in the background. Imagine slowing the afternoon down just after the editor has inserted the space. For this part of the story one processor core is available to run the editor and the music player. We will leave out the short time it takes to switch between them.
+
+The sound device has enough music waiting to play for another 12 milliseconds. A millisecond is a thousandth of a second. The music player needs 3 milliseconds on the core to prepare and deliver the next piece. Each piece adds 6 milliseconds of sound to the waiting supply. The editor has 5 milliseconds of work ready, including drawing the line. These are invented times to make the order visible.
+
+Follow the sound in Figure 7.3 from the pieces already prepared toward the speaker. During the editor's turn, the supply can shrink even though the player itself runs no instructions on this core.
+
+<Figure
+  src="/images/os/document/queued-audio.webp"
+  alt="An editor and a player share the screen as blocks of sound from Wind line up beside a speaker."
+  width={1920}
+  height={819}
+  caption={<><strong>Figure 7.3</strong> Each prepared block buys the player a little time. The editor can use a turn while the sound device consumes earlier work.</>}
+/>
+
+Give the editor the first 5 milliseconds. The device plays 5 milliseconds of Wind, leaving 7. The player gets the next 3 milliseconds and delivers another piece with 4 milliseconds of the old supply still to spare. You hear one continuous sound. The core spent most of those first 8 milliseconds working on the note.
+
+Now change only the amount waiting at the start. Suppose the device had 6 milliseconds of sound ready. In the same order the new piece would still arrive at time 8. There would be a gap of 2 milliseconds. Give the player the first turn instead and it finishes at time 3, with 3 milliseconds left. The editor finishes at time 8. In this example the difference between a gap and continuous music is entirely in the order of the turns.
+
+This is one of the decisions involved in **allocation**, the division of limited resources among uses. The operating system can decide which ready work gets the core next. The player can influence how much time it has to spare by preparing sound ahead of time. The device keeps playing the prepared sound. [Lesson 4](/os/sharing-time-and-memory/) develops the timing of these turns in more detail.
+
+Meanwhile, the editor has to remember the space. If its turn ended just before you pressed r, the caret must still be one place beyond the g when the editor gets to handle that input. The player can use the same core and write new sound into its own memory. The separate address spaces in [Lesson 5](/os/working-in-isolation/) let the editor's work survive the player's turn. Giving a program time to run and limiting the memory it can change matter at the very same instant.
+
+## The version that belongs to this save
+
+The last n is in place. You press Save. For our editor this means “save the whole document in its current form to the location I opened.” Other choices are possible. An export command might save only a selection or make a picture of the page. Here we want all the text, including the space and excluding the caret, the contents of Find and the history of your edits.
+
+There is a small difficulty in the word *current*. Our editor lets you keep typing while a save is in progress. Imagine that it takes your request, begins preparing the text and then receives one more letter, an s. You have changed your mind about the title of the note. Now it says `spring rains`.
+
+Look for that final s in Figure 7.4. One copy is the text that the editor has set aside for the save. The other is the text that still responds to your fingers.
+
+<Figure
+  src="/images/os/document/save-snapshot.webp"
+  alt="The copy being saved reads spring rain. The open editor has an extra s at the end of rains."
+  width={1942}
+  height={809}
+  caption={<><strong>Figure 7.4</strong> The final s belongs to a later edit. Completing the save on the left still leaves a change to save on the right.</>}
+/>
+
+We will give the editor a simple rule. When it handles the Save command, it makes a separate copy of the current text before handling another edit. A copy that preserves a particular moment like this is called a **snapshot**. For eleven characters it is easy to imagine the editor copying the entire line. A much larger document might call for a more economical way to preserve a version.
+
+Suppose the editor also numbers the changes. Call the version ending in n version 17. The extra s makes version 18. The save carries the number 17 along with its copy of the text, so when the work finishes the editor can tell which request succeeded. These numbers are private reminders for the editor. They will never appear in `note.txt`.
+
+If the save succeeds, the editor can record that it saved version 17. The window is already at version 18. A mark beside the title indicating unsaved work should stay there. Otherwise, a user closing the window could lose the s after seeing the editor report a perfectly successful save. The system responsible for writing the file has no way to make this comparison on the editor's behalf. It was only ever given the text ending in n.
+
+For the rest of the afternoon leave out that extra keystroke. Both the snapshot and the live document now say `spring rain`. We can follow this one save all the way through without another edit overtaking it.
+
+## Permission to read and permission to replace
+
+The editor knows the words and remembers the location. It could ask the system to shorten the original file to zero length and start filling it again. That would leave a period when the name in Documents leads to an empty file. If the editor stopped during that period, yesterday's word would already be gone.
+
+Our editor chooses a different sequence. It will create a second file in Documents, put the complete new text there and then ask the operating system to give that file the name `note.txt` in place of the old one. This design has a cost. Both files need space for a while, and the editor needs permission to change the contents of the directory.
+
+Imagine that you can open a note in a shared folder at school. You can look up names there and read the note. The school has reserved the right to add and replace files in that folder for the teacher. With these rules the whole afternoon through the press of Save can go exactly as described. The first request to create a new file in the shared folder fails.
+
+The refusal leaves a useful combination of facts. The working copy still says `spring rain`. The note in the shared folder still says `spring`. The editor can offer Save As and let you choose a folder of your own. The same eleven characters can succeed there. We changed the destination while keeping the text, the keyboard and the storage device fixed.
+
+This is **protection** at the point an operation is requested. Opening the old file for reading, creating a new file and replacing an existing directory entry are separate actions. Permission for one gives an incomplete answer about the others. On Linux, for example, the [rules for renaming](https://man7.org/linux/man-pages/man2/rename.2.html) include checks on the directories involved. Additional restrictions can apply even in a directory where you can create files.
+
+Back in your own Documents folder, assume the editor has the access it needs and the new file will have the intended permissions for this private note. This last condition matters. A newly created file has its own permissions. An editor handling a shared document would also need to decide how to preserve the intended access for other readers when it replaces the file.
+
+The editor asks to create a new file under an unused name. We will call it `.note-temp`. Linux lets it request creation only if that name is free. If another file already has the name, the editor can choose another. An old file left there by yesterday's work should be safe from today's first write.
+
+## Eleven characters in a second file
+
+The new file starts empty. To fill it the editor has to agree with future readers on a way of recording text. We will use UTF-8, a widely used rule for representing characters as **bytes**. A byte is a unit in which the operating system measures the contents of a file. For the lowercase English letters and ordinary space in this example, each character takes exactly one byte under [the UTF-8 rules](https://www.rfc-editor.org/rfc/rfc3629.html). We have chosen a file with no extra marks at the beginning and no line break at the end.
+
+Six bytes for `spring`, one for the space and four for `rain` give us eleven bytes in all. This convenient match between the two counts depends on our choice of text. Lessons 10 and 11 will let us count the bytes of a word even when its characters take different amounts of room.
+
+Suppose the editor offers all eleven bytes to the operating system in one request to write to the open temporary file. Along with the bytes it supplies the descriptor for that file and the number eleven. The system reports how many bytes it accepted. A positive count can leave work to do.
+
+For a small example, let the first answer be 8. Count through the initial word, the space and the r. The new file now contains `spring r`. The next position for writing is just after the r. The editor still owes the file three bytes, the letters `ain`. It supplies those three, and the second answer is 3. The counts now add up to the eleven bytes the editor prepared.
+
+Starting again with the whole phrase at that next position would have given us `spring rspring rain`. The count returned by the first write tells the editor both how much work remains and where to resume in the text it has prepared. The [Linux description of a write](https://man7.org/linux/man-pages/man2/write.2.html) covers such partial results. We have chosen a small one to make the break easy to see.
+
+Now look up the two names in Figure 7.5. The editor has finished supplying every byte. A reader asking for the familiar name still gets only six.
+
+<Figure
+  src="/images/os/document/temporary-file.webp"
+  alt="The Documents folder holds note.txt with spring and .note-temp with spring rain."
+  width={1942}
+  height={809}
+  caption={<><strong>Figure 7.5</strong> The longer version has its own name for now. Readers opening note.txt can still reach the earlier text while the editor prepares its replacement.</>}
+/>
+
+Suppose instead that the second write had failed for lack of space. The editor could report the failure, keep the working copy available and try to remove the unfinished temporary file. All eight bytes of `spring r` went to that second file. The reader opening `note.txt` would have been able to read yesterday's word throughout the attempt.
+
+This way of preparing a complete replacement appears in real software. The [Qt documentation for saving a file](https://doc.qt.io/qt-6/qsavefile.html) describes how its normal temporary file approach handles an error during writing. We will give our imaginary editor a further requirement before it tells you the save is complete. We want to find the note the next morning even if the computer loses power immediately after that message.
+
+## Getting the new text onto the drive
+
+For the rest of the story both writes succeeded. The eleven bytes can already be available to a program allowed to read `.note-temp`. They may still be in ordinary main memory.
+
+There are now two different uses of memory worth keeping apart. The editor has its own text ready for editing. The operating system also uses memory to hold the contents of files. On Linux, ordinary reads and writes go through this second area, called the [page cache](https://docs.kernel.org/mm/page_cache.html). If the editor exits, the operating system can keep working with the file data in its cache. If the computer abruptly loses power, both uses of ordinary main memory are in trouble.
+
+To see the advantage of a cache, imagine that the two writes arrive close together. The operating system can collect both changes in memory before sending the updated part of the file to the drive. A program that needs to read the same part a moment later can get it from memory as well. The operating system gains some choice about when to use the drive. Our editor needs a way to put a limit on that freedom.
+
+It asks the system to **synchronize** the temporary file. The Linux operation we will use is called `fsync`. The operating system arranges to send outstanding changes to storage and waits for confirmation. This includes information the system keeps about the file, such as its length. The length will tell a future reader where the eleven bytes end, even if the drive works with much larger pieces at a time.
+
+Inside the drive, there can be another delay. A drive may take a request into memory of its own and report an ordinary write complete while the information still depends on power. For such a drive the system can issue a request to push earlier changes out of that memory into storage that retains them without power. The [Linux documentation on drive caches](https://docs.kernel.org/block/writeback_cache_control.html) describes this operation, called a **flush**, and another way to ask for a particular write to reach persistent storage before completion.
+
+Consider how far the words have travelled. The editor chose a space between two English words. The file system worked out which pieces of storage would hold the new file. Software called a **driver** helps the operating system issue commands the device understands. The drive's own electronics carry out the physical changes. At the drive, a request to store a piece of data can succeed without anyone there identifying which part of the data stands for a space.
+
+Our editor waits for a successful result from `fsync` on the new file. It closes the descriptor for that file and checks the result too, since [closing a file on Linux](https://man7.org/linux/man-pages/man2/close.2.html) can report an earlier error. If all has gone well, the new file's contents have reached storage. The name you plan to use tomorrow still leads to the old word.
+
+## The instant the name changes hands
+
+This is when the preview opens `note.txt`. It receives its own descriptor for the file containing `spring`. To make the timing especially clear, imagine it gets no more time on the processor for a while. It has yet to read a single letter.
+
+The editor asks the operating system to rename `.note-temp` to `note.txt` in Documents, replacing the existing entry. That last word, **entry**, means the association in the directory between a name and the file it identifies. The file system changes which file the familiar name identifies. After a successful replacement the temporary name is gone.
+
+For an ordinary file on our local Linux file system, this replacement is **atomic** with respect to looking up the destination name. An open of `note.txt` that overlaps the change can reach the old file or the new file. There is no intervening moment when the replacement itself leaves that name missing. Since we finished preparing the second file first and nobody else is changing either file, an opener gets access to one complete version.
+
+Follow the two readers in Figure 7.6 from the references they hold. The first reader finished opening before the replacement. The second one starts opening after it.
+
+<Figure
+  src="/images/os/document/open-before-rename.webp"
+  alt="An earlier reader has a bookmark at spring. A new reader opening note.txt sees spring rain."
+  width={1942}
+  height={809}
+  caption={<><strong>Figure 7.6</strong> Replacing a directory entry changes where the next lookup leads. The earlier reader can continue using the file it already opened.</>}
+/>
+
+Now give the first reader time on the processor. It asks to read through the descriptor it has been holding. The operating system follows the earlier reference and delivers `spring`. At almost the same time the second reader uses its own descriptor to get `spring rain`. The first reader can finish last and still deliver the older text.
+
+The familiar name was needed to obtain each reference. After that step a read can proceed without looking the name up again. The rule we used when the editor opened the note in the morning has a striking consequence here. Even if `note.txt` was the only name for the old file, the system keeps that file available to the reader that still has it open. The [Linux rules for removing a name](https://man7.org/linux/man-pages/man2/unlink.2.html) explain the role of the last open reference.
+
+Suppose the first reader wants the new words. It could go back to the beginning of the file it has open and read every byte again. It would get `spring` again. To follow the change made by our editor it needs a fresh lookup of the name. Closing the old descriptor and opening `note.txt` again gives it that lookup.
+
+That explains the preview at the start of the lesson. It may already have read the old text and kept it in memory. It could also have kept just a reference to the old file until after the save finished. A window showing the older word fits either history.
+
+## One more record for tomorrow
+
+Imagine a power failure just after the change of name. A reader on the running computer could already open `note.txt` and read `spring rain`. The editor even waited for the drive to confirm the new file's contents before asking for the rename. There is still a gap in our reasoning about tomorrow.
+
+Imagine a record of the new file with the correct length and all eleven bytes safely stored. To reach it tomorrow, the system has to start in Documents and find the right entry. The change to **that directory** happened after we synchronized the file. The earlier request could hardly have asked the drive to retain a change we had yet to make.
+
+Read the two items in Figure 7.7 in time order. The first concerns the file that held the new text under its temporary name. The second concerns the directory after the replacement.
+
+<Figure
+  src="/images/os/document/durable-directory.webp"
+  alt="A preview shows spring rain beside a drive and a checklist for file contents and the directory entry."
+  width={1942}
+  height={809}
+  caption={<><strong>Figure 7.7</strong> Recovery needs both the new text and a name that leads to it. A successful preview alone cannot establish that both will survive a power loss.</>}
+/>
+
+Our editor has a descriptor for Documents itself. It asks for `fsync` on that directory and waits for success. The [Linux manual for synchronization](https://man7.org/linux/man-pages/man2/fsync.2.html) explains why synchronizing a file alone can leave its directory entry outstanding. We kept both names in one directory, so there is just one directory involved in the rename.
+
+Here is the full promise of our particular editor. We have an existing Documents folder on a local file system that supports these operations, a drive that honors requests for persistent storage and no further changes to the note. The editor reports success after the new file has been written and synchronized, the name replaced and the changed directory synchronized, with the results checked along the way. At that point the design calls for `note.txt` to yield `spring rain` even after a sudden loss of power. This property is called **durability** with respect to that failure.
+
+A failure of the final synchronization deserves a different message from a refusal to create the temporary file. In the first case the new words may already be visible under the familiar name. The editor lacks confirmation that the change will survive power loss. In the second case the old file has been left alone. A single message saying “Save failed” would give the reader very little help in telling those situations apart.
+
+A power cut before the last confirmation also leaves us short of information. The directory change might already have reached storage. We cannot infer from the missing confirmation that the old word will come back. Predicting the available results at intermediate points requires details of how a particular file system records changes and recovers after a crash. Lesson 118 returns to this distinction between atomic replacement and durability.
+
+## The same preview with a different editor
+
+We can test the explanation of the preview by changing one decision. Keep the two words, the drive, the permissions and the order of the reader's actions the same. Give the editor permission to write directly to the original file as well, in both versions of the story. This time let it use that permission.
+
+The preview opens the original `note.txt` for reading. Its position in the file is at the beginning. As before, it pauses without reading a single byte. The editor opens that same file for writing, shortens it to zero length, writes the eleven bytes, synchronizes the file and finishes. Only then does the preview take its first look at the contents.
+
+This time the preview gets `spring rain`. Its reference still leads to the file it opened. The editor has changed the contents of that very file. A descriptor keeps a reader connected to a file. It gives the reader no general guarantee of keeping the text as it was at the instant of opening.
+
+We can move the preview's first read a little earlier in each story. For comparison, let both editors write eight bytes and then three. Let the preview ask for up to twenty bytes in one read, enough to receive the whole of either version. Assume each read takes place between the indicated operations, with no errors or additional short transfers.
+
+| First read | Replace file | Rewrite in place |
+| --- | --- | --- |
+| Output file empty | `spring` | End of file |
+| 8 bytes written | `spring` | `spring r` |
+| Save complete | `spring` | `spring rain` |
+
+Each row describes a separate afternoon. In the first row of the last column, the original file is empty because the editor has already shortened it. In the middle cell of that row, the empty file is the temporary one. Our preview never opened it.
+
+The two editors can produce identical files for you to open tomorrow and quite different experiences for somebody reading today. The difference comes from how each editor uses the operations available to it. Naming a second file lets one editor prepare the entire change before readers opening the familiar name can see it. Working directly on the original lets changes reach a reader that already has it open.
+
+There is a limit even to the first editor's careful sequence. Another writer with permission could prepare a different complete replacement from yesterday's word and rename it over ours a second later. The name could move from one complete file to another twice, and your addition would disappear. The problem of two writers losing each other's changes in Lesson 5 still needs its own solution.
+
+## A fresh window the next morning
+
+Return to the afternoon with one writer and a successful replacement. The editor has reported success. The preview has finished with the old file. The computer loses power overnight. In the morning it starts again with none of yesterday's ordinary working memory available.
+
+The editor opens `note.txt` in Documents. This is the same choice you made yesterday morning, right down to the spelling and the folder. It now leads to the replacement. The operating system uses the records of the directory and the file to find the contents on the drive. It can fill its cache again as it reads. [Lesson 3](/os/files-and-devices/) followed this route from a name to positions in a file and then to the storage behind them.
+
+Suppose the editor makes room for four bytes at a time. It asks for up to four on each read and keeps asking until a read returns zero bytes, the indication that it has reached the end of this ordinary file. Here is one possible series of results under the [Linux rules for reading](https://man7.org/linux/man-pages/man2/read.2.html).
+
+1. Four bytes supply `spri`. The next position is just before the n of the first word.
+2. Four more supply `ng r`. The space is the third byte of this piece. The editor now has eight bytes.
+3. Three more supply `ain`. The editor has eleven bytes. One place in the space it set aside for this read went unused.
+4. The next request for up to four bytes returns zero. The editor has reached the end.
+
+The editor uses the actual count from each read. It can join the pieces and apply the same UTF-8 rules it used yesterday. The second piece began inside the first word and ended inside the second. No special treatment was needed for that break. The operating system handled a count and a position. The editor found a space between the words in the data it received. This is the distinction between a file interface and the meaning of a format from [Lesson 6](/os/file-interfaces-and-formats/).
+
+Look closely at the caret and the Undo command in Figure 7.8. The words have returned. The window has a different history.
+
+<Figure
+  src="/images/os/document/reopened-note.webp"
+  alt="A laptop shows note.txt with the caret before spring rain and a disabled Undo command."
+  width={1942}
+  height={809}
+  caption={<><strong>Figure 7.8</strong> The new editor recovered the words from the file. The old cursor position and editing history have no place in this plain text record.</>}
+/>
+
+Yesterday the caret ended up after the final n. Today our editor puts it at the beginning of a newly opened document. Yesterday Undo could take you back to an earlier stage of typing. Today it is unavailable. The saved text contained no record of whether you typed the two words one letter at a time, pasted them together or deleted a paragraph to leave just this phrase.
+
+All three histories can give exactly the same eleven bytes. Even an editor that reads every last byte correctly would have no basis in this file for choosing among them. Keeping an editing history across restarts would require saving additional information somewhere.
+
+## Three jobs in one ordinary save
+
+At the desk the whole afternoon might have taken a few seconds. You heard Wind, typed five characters, pressed Save and saw a preview that was one word behind. We can now account for all of that in terms of three jobs the operating system does for the programs using the computer.
+
+**Abstraction** gives a program a useful way to work with something complicated. The editor could identify a document by a folder and a name, then use a short reference to read it. The same operations would still be useful if we moved the document to a drive with a different physical arrangement. An especially valuable part of the abstraction turned out to be the distinction between a name we can look up again and a reference we already hold. It explained the old word in the preview.
+
+**Allocation** determines how uses of a limited resource fit together. The editor needed processor time to handle the r. The player needed a turn soon enough to keep Wind going. Both needed memory between turns. During the save the file system also needed room for a second file while the first one still existed. Even with only one person using this computer, several requests could compete for time or space.
+
+**Protection** limits the changes each participant can make. Preparing the next piece of Wind left the caret where the editor had put it. The preview could read yesterday's word without gaining access to the editor's private snapshot. The same editor that could alter text in its own window could be refused permission to create a file in the teacher's folder.
+
+The division of work is particularly clear at the space between `spring` and `rain`. You chose to put it there. The editor counted it as part of the document, left it out of the Find box and included it in the version to save. The operating system accepted it as the seventh byte in a sequence, arranged storage for that sequence and made the completed file accessible by name. The drive kept a physical record through the night. In the morning another run of the editor interpreted the seventh byte and left a small gap on the line.
+
+There is one step in that account we have taken on trust. A drive with its power off has to be physically different in some way depending on whether you saved `spring rain` or `springrain`. Otherwise the computer in the morning would have exactly the same evidence in both cases.
+
+[**Lesson 8**](/os/physical-states-and-bits/) begins with a difference we can see directly. A lamp can be off or on. Give those two states the names 0 and 1 and we have a way to represent one bit of information. With a second lamp beside the first, we can start counting how many different records a small collection of physical things can hold.
