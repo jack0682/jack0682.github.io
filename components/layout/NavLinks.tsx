@@ -11,7 +11,7 @@ const NAV = [
   { href: "/research/", label: "Research" },
   { href: "/papers/", label: "Papers" },
   { href: "/journal/", label: "Journal" },
-  { href: "/os/", label: "OS Daily" },
+  { href: "/os/", label: "OS Foundations" },
   { href: "/notes/", label: "Notes" },
   { href: "/refs/", label: "Reference" },
   { href: "/about/", label: "About" },

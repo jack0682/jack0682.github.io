@@ -1,0 +1,145 @@
+---
+title: "How a Call Becomes Part of an Executable"
+slug: linking
+date: 2026-12-13
+summary: "Deliberately break a link, locate the missing definition with nm, and compare what two working executables need at startup."
+---
+
+A controller builds on your laptop. On the deployment machine someone copies the executable, runs it and gets a message about a missing library. The first line of `main` never runs.
+
+To explain that failure, we'll make two executables from the same source. They print exactly the same count. Inspecting the executables will tell you which one needs a separate copy of `libticks.so` before you run either one.
+
+## Lab · Leave a call unresolved
+
+Use a Linux shell with GCC and GNU Binutils. Keep the same shell and temporary directory throughout. We'll reuse the seven-tick cap from the function lesson, this time putting the caller and the calculation in separate C files.
+
+```bash
+work=$(mktemp -d) && cd "$work" || exit 1
+cat > control.h <<'H'
+#ifndef CONTROL_H
+#define CONTROL_H
+int step(int count, int delta);
+#endif
+H
+cat > main.c <<'C'
+#include "control.h"
+#include <stdio.h>
+
+int main(void) {
+    printf("ticks=%d\n", step(3, 5));
+    return 0;
+}
+C
+cat > control.c <<'C'
+#include "control.h"
+
+int step(int count, int delta) {
+    int sum = count + delta;
+    return sum > 7 ? 7 : sum;
+}
+C
+gcc -E main.c -o main.i
+gcc -O0 -S main.i -o main.s
+gcc -c main.s -o main.o
+gcc -O0 -c control.c -o control.o
+nm -A main.o control.o | grep ' step$'
+objdump -dr main.o
+```
+
+The [GCC driver options](https://gcc.gnu.org/onlinedocs/gcc/Overall-Options.html) let you stop at each stage. Open the files in order and see what survives.
+
+| File | What to look for |
+| --- | --- |
+| `main.i` | The preprocessor has brought in the declaration from the header. |
+| `main.s` | The compiler has selected instructions for your CPU, including a call to `step`. |
+| `main.o` | The assembler has encoded instructions and recorded a reference to `step`. |
+
+The preprocessed source forms a **translation unit**. The compiler parses expressions, checks types and can optimize an intermediate representation before choosing instructions. For example, it can reduce `3 + 5 * 2` to 13. The declaration tells it enough about `step` to arrange the arguments and use the result. The function body lives in another translation unit.
+
+An **object file** here is a build artifact containing code, data and information for the linker. It's quite different from the live C++ counter we observed in memory.
+
+## Find the missing definition
+
+Read the two lines from [GNU nm](https://sourceware.org/binutils/docs/binutils/nm.html). Ignore the numeric address for now. In `main.o`, `U step` marks an unresolved reference. In `control.o`, `T step` marks a global definition in the code section.
+
+<Figure src="/images/os/07.webp" alt="The linker matches the undefined step symbol from main.o with the definition from control.o." width={1774} height={887} />
+
+Try linking only the caller. Expect the first command to fail with an undefined reference to `step`. Then give the linker both files.
+
+```bash
+if gcc main.o -o incomplete; then
+    echo "Unexpected link success"
+fi
+gcc main.o control.o -o controller
+./controller
+```
+
+The complete build prints `ticks=7`. The linker performed **symbol resolution** by matching the reference to the definition. It also performed **relocation**, adjusting the encoded reference for the selected code layout. In the earlier `objdump -dr` output, find the relocation mentioning `step` next to the call. The placeholder bytes in that file are a poor guide to the final destination.
+
+For a concrete calculation, reuse the five-byte x86-64 direct call at `0x1000` with a target of `0x2000`. The CPU measures the displacement from the next instruction. Subtracting `0x1005` from `0x2000` gives `0x0ffb`. Encode it as a little-endian 32-bit value after the opcode and you get `e8 fb 0f 00 00`. Calls through a dynamic linkage table involve additional steps.
+
+## Package the same function two ways
+
+First, put `control.o` in a static archive. Then build a shared library from the same source and link a second executable against it.
+
+```bash
+ar rcs libticks.a control.o
+gcc main.o ./libticks.a -o bundled
+gcc -fPIC -shared control.c -o libticks.so
+gcc main.o -L. -lticks -Wl,-rpath,'$ORIGIN' -o shared
+./bundled
+./shared
+readelf -d bundled | grep NEEDED
+readelf -d shared | grep -E 'NEEDED|RPATH|RUNPATH'
+nm -D shared libticks.so | grep ' step$'
+```
+
+Both print seven. The linker copied the needed archive member into `bundled`. You can still see a dependency on the system C library. Only the tick calculation was explicitly linked from a static archive.
+
+In `shared`, look for a `NEEDED` entry naming `libticks.so`. The [dynamic linker](https://man7.org/linux/man-pages/man8/ld.so.8.html) expands `$ORIGIN` here to the executable's directory. The shell quotes kept the dollar sign intact. Copying only `shared` to a machine with no matching library on the search path explains our opening failure.
+
+## Read the file from the loader's perspective
+
+Linux commonly uses the [Executable and Linkable Format (ELF)](https://man7.org/linux/man-pages/man5/elf.5.html) for all three kinds of file. Inspect the same executable from three angles.
+
+```bash
+readelf -h shared
+readelf -S shared
+readelf -l shared
+```
+
+The file header identifies the architecture and entry point. The section list groups material by purpose, including instructions in `.text`, read-only constants in `.rodata` and writable data in `.data`. The program headers tell the loader which segments to map. Find the section-to-segment mapping at the bottom. Several sections can share a single `LOAD` segment. An `INTERP` entry identifies the requested program interpreter, typically the dynamic linker. A position-independent executable can have type `DYN` too.
+
+## Trace a build failure back to its owner
+
+In a ROS 2 workspace, `colcon` coordinates packages. A package using `ament_cmake` expresses its targets in CMake. Make or Ninja then runs the generated build commands. For this small example, try the equivalent static library target with CMake installed.
+
+```bash
+cat > CMakeLists.txt <<'CMAKE'
+cmake_minimum_required(VERSION 3.16)
+project(ticks LANGUAGES C)
+add_library(ticks STATIC control.c)
+add_executable(controller main.c)
+target_link_libraries(controller PRIVATE ticks)
+CMAKE
+cmake -S . -B build
+cmake --build build --verbose
+./build/controller
+```
+
+Find the command that mentions both `main.c.o` and `libticks.a`. That line is evidence that [the target dependency](https://cmake.org/cmake/help/latest/command/target_link_libraries.html) reached the linker. Use the failure message to choose your next check.
+
+| Symptom | First check |
+| --- | --- |
+| Header missing | Inspect include directories on the compile command. |
+| Wrong argument type | Compare the call with the visible declaration. |
+| Undefined reference | Compare `nm -C` output with the link command. In C++, demangling reveals different overloads. |
+| Multiple definitions | Look for a function body with external linkage in a header included from several files. Header guards work within each translation unit. |
+| Shared library missing | Inspect `NEEDED` and the runtime search path. |
+| Exec format error | Compare `readelf -h` with `uname -m`. |
+
+## Check your understanding
+
+**Why can a compiler accept a call that later fails to link?** A declaration supplies the types. The link still needs a matching definition or a suitable library that provides one.
+
+**Does splitting a controller and its provider into two libraries isolate a crash?** Both can run in one process and share its address space. For independent restarts, consider separate processes and define what each side does when communication stops. That decision takes us from the files on disk to the running system.

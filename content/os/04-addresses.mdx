@@ -1,0 +1,112 @@
+---
+title: "From a Pointer to the Bytes in Memory"
+slug: addresses
+date: 2026-12-10
+summary: "A five-byte sensor packet takes eight bytes in a C struct. Trace the difference through virtual addresses, pointer arithmetic, byte order and alignment."
+---
+
+A sensor sends a one-byte readiness flag followed by a four-byte position. Its manual says the position is unsigned, most significant byte first. A capture contains five bytes.
+
+```text
+01 12 34 56 78
+```
+
+The flag is set and the position is `0x12345678`. A teammate writes a C structure with the same fields in the same order. On the development machine, `sizeof(struct Sample)` reports **eight**. Before copying a single byte, we need to answer three questions. Whose address space are we in? Where does each field begin? Which byte carries the most weight?
+
+## An address belongs to an address space
+
+Imagine memory as a row of numbered locations, each holding one eight-bit byte. An address selects a location. A read returns the value there. A write supplies a new value. In a simple circuit an address decoder selects the storage location and a control signal specifies the operation. A modern CPU may satisfy a read from cache without a trip to DRAM.
+
+With 32 address bits and every combination available, there are 2³² byte locations, or 4 GiB. A 64-bit processor may implement fewer than 64 bits of virtual or physical addressing. The amount of RAM installed is a separate question.
+
+Consider two Linux processes with separate page tables. Suppose each reads a valid user-space pointer with the numerical address `0x1000`. In this hypothetical mapping, process A reaches physical address `0xA000` and process B reaches `0xF000`. The same number can name different storage. Shared memory also allows the reverse situation. Two different virtual addresses can refer to the same physical page.
+
+<Figure src="/images/os/04b.webp" alt="Virtual address 0x1000 maps to physical address 0xA000 in process A and 0xF000 in process B." width={1774} height={887} />
+
+Linux manages the mappings and permissions. The processor's **memory management unit** (MMU) translates addresses and checks access. A translation cache called the TLB can save a page-table walk. An ordinary successful load can run entirely in hardware. A page fault gives the kernel a chance to handle a missing page or reject an invalid access. The [Linux page table guide](https://docs.kernel.org/mm/page_tables.html) follows that path in detail.
+
+This is why sending another process the number printed by `%p` rarely solves a communication problem. Send the data, or agree on a shared region and an offset from its beginning.
+
+## Count elements before counting bytes
+
+In C, suppose `uint32_t *p` points at the first element of a three-element array. The pointer object has storage of its own. The expression `&p` locates that storage, `p` gives the address of the first element, and `*p` accesses the element itself.
+
+On our eight-bit-byte machine each element spans four bytes. If the first starts at `0x1000`, the second starts at `0x1004` and `p + 2` points to `0x1008`. The compiler scales the index by the element size. You may form `p + 3` as an end marker, but dereferencing it would overrun this array.
+
+The CPU checks page permissions. The C language also imposes rules about object lifetimes, bounds, types and alignment. Reading past an array or using a pointer after its object has been freed can violate those rules while staying inside a mapped page. A quiet run proves little about the validity of the access. A memory leak is a different failure, where allocated storage goes unreleased.
+
+## Give the lowest address a meaning
+
+Lay out `0x12345678` at four consecutive addresses, reading from low address to high. **Little-endian** storage puts the least significant byte, `78`, first. **Big-endian** storage puts `12` first. Both preserve the bit order within each byte.
+
+<Figure src="/images/os/04.webp" alt="At offsets zero through three, little-endian stores 78 56 34 12 and big-endian stores 12 34 56 78." width={1774} height={887} />
+
+The sensor sends `12 34 56 78`. Copying those four bytes into a little-endian unsigned integer gives `0x78563412`. The receiver has all the right bytes and has given them the wrong weights. A short test with `01 02` makes the error easy to spot. Big-endian decoding gives 258 and little-endian decoding gives 513. For devices that split a reading across two 16-bit registers, check which register comes first as well.
+
+## Find the missing three bytes
+
+Here is the proposed in-memory representation.
+
+```c
+struct Sample {
+    char ready;
+    uint32_t position;
+};
+```
+
+On a common x86-64 Linux layout, `position` needs four-byte alignment. The compiler places `ready` at offset 0, leaves offsets 1 through 3 as padding, and places `position` at offsets 4 through 7. In the packet the position starts at offset 1. The two layouts disagree even on a big-endian machine with those alignment rules.
+
+Casting a packet pointer to `struct Sample *` risks an unaligned access, a type violation and a read past the end. Packing the structure would still leave byte order unresolved. Decode the wire format explicitly.
+
+## Lab · Verify the layout and decode a packet
+
+Run this in a Linux shell with a C11 compiler. It inspects an integer through an unsigned character pointer, which C permits for examining object bytes. It assembles the position one byte at a time so the arithmetic is independent of the host's byte order.
+
+```bash
+(
+  work=$(mktemp -d) || exit 1
+  cd "$work" || exit 1
+  cat > sample.c <<'C'
+#include <inttypes.h>
+#include <limits.h>
+#include <stddef.h>
+#include <stdio.h>
+
+_Static_assert(CHAR_BIT == 8, "eight-bit bytes required");
+struct Sample { char ready; uint32_t position; };
+
+int main(void) {
+    const unsigned char packet[] = {1, 0x12, 0x34, 0x56, 0x78};
+    uint32_t ticks = 0;
+    for (size_t i = 1; i < sizeof packet; ++i)
+        ticks = (ticks << 8) | packet[i];
+
+    struct Sample s = {(char)packet[0], ticks};
+    printf("wire=%zu struct=%zu alignment=%zu offset=%zu\n",
+           sizeof packet, sizeof s, _Alignof(uint32_t),
+           offsetof(struct Sample, position));
+    printf("ready=%d position=%08" PRIX32 "\n", s.ready, s.position);
+
+    uint32_t a[] = {ticks, 20, 30};
+    uint32_t *p = a;
+    printf("p=%p p+2=%p &p=%p\n",
+           (void *)p, (void *)(p + 2), (void *)&p);
+    const unsigned char *bytes = (const unsigned char *)p;
+    for (size_t i = 0; i < sizeof *p; ++i)
+        printf("%02X ", (unsigned)bytes[i]);
+    putchar('\n');
+}
+C
+  cc -std=c11 -Wall -Wextra sample.c -o sample && ./sample
+)
+```
+
+On a typical x86-64 Linux machine, expect `wire=5 struct=8 alignment=4 offset=4`. The decoded position prints `12345678` while the last line reads `78 56 34 12`. The numerical value survived even though the host stores its bytes in the opposite order.
+
+The addresses can change across runs. Compare their spacing. To see the shell's own virtual mappings, run `head /proc/$$/maps`. The [maps manual](https://man7.org/linux/man-pages/man5/proc_pid_maps.5.html) explains the read, write, execute and private or shared flags. For the language rules, see sections 6.3.2.3, 6.5.6 and 6.7.2.1 of the [C11 committee draft](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf).
+
+## Check your understanding
+
+**If both endpoints are little-endian, can they exchange raw structs?** They still need to agree on offsets, widths and padding. Explicit serialization makes those choices testable.
+
+**Where should a receiver check the packet length?** Before reading the fields. The lab's fixed array has five known bytes. A real receive operation can deliver fewer.

@@ -1,0 +1,111 @@
+---
+title: "How a Function Finds Its Way Back"
+slug: functions
+date: 2026-12-11
+summary: "Follow a nested call through the CPU registers and the stack. Then watch a compiler remove two calls while preserving the result."
+---
+
+A wheel encoder reports five new ticks. The running count was three. A test harness adds the two values, caps the result at seven, and prints it. Stop the program just before it applies the cap. **How does the CPU know where to send the seven?**
+
+There are two separate jobs here. The caller needs somewhere to find the **result**, and the CPU needs an instruction address at which to **resume**. Watch what happens when two callers are waiting at once.
+
+## Pause inside the innermost call
+
+Imagine three functions running on one thread. `main` calls `step(3, 5)`. Inside `step`, the sum becomes the argument to `clamp(8)`. Once the cap has been applied, `step` must return the bounded count to `main`, which can finally print it.
+
+At the pause, only `clamp` is executing. The other two invocations are still alive. Work outward from the current instruction.
+
+<Figure src="/images/os/05.webp" alt="While clamp runs, main and step wait below it. After clamp returns, step resumes above main." width={1774} height={887} />
+
+| Invocation | What happens next |
+| --- | --- |
+| `clamp` | Choose the smaller of 8 and 7 and return it. |
+| `step` | Receive the bounded value and return it to its caller. |
+| `main` | Use the value as an argument to `printf`. |
+
+We resume the most recent caller first. That last-in, first-out order explains why a **stack** fits ordinary nested calls. Each invocation can have a **stack frame** containing the return address, saved registers, temporary values and alignment space. Some values can stay entirely in registers.
+
+The instructions for a function typically live in an executable mapping, often in the section called `.text`. A recursive call can reuse those instructions while keeping a separate set of arguments and pending work. For example, while evaluating `factorial(4)`, one invocation may be waiting to multiply by four and another by three. The instruction address alone cannot distinguish their pending work.
+
+## Trace eight bytes on x86-64
+
+Take a five-byte direct near `call` at the illustrative address `0x1000`. Its destination is `0x2000`. The instruction following the call starts at `0x1005`. Assume the stack pointer `RSP` starts at `0x8000`.
+
+1. The [call instruction](https://www.felixcloutier.com/x86/call) subtracts eight from `RSP` and stores `0x1005` at the resulting address, `0x7ff8`.
+2. The CPU begins executing at `0x2000`. The callee can reserve more space by moving `RSP` toward lower addresses.
+3. Before returning, the callee restores the stack pointer to `0x7ff8` and puts its integer result in the agreed register.
+4. An ordinary [near return](https://www.felixcloutier.com/x86/ret) without an immediate operand takes the saved address from the stack. Execution resumes at `0x1005` with `RSP` back at `0x8000`.
+
+That last step releases a slot without scrubbing its bytes. A pointer to an ordinary automatic local variable becomes unusable when the variable's lifetime ends, even if a debugger still shows the old bytes. A local declared `static` has a different lifetime and can retain state across calls.
+
+## Agree on where to look
+
+The instruction set architecture (ISA) defines what a machine instruction does. The source interface (API) might say `int step(int, int)`. The application binary interface (ABI) includes the **calling convention** that lets two separately compiled functions exchange those integers.
+
+For this particular signature, the [System V AMD64 ABI](https://gitlab.com/x86-psABIs/x86-64-ABI/-/jobs/artifacts/master/raw/x86-64-ABI/abi.pdf?job=build) and [Arm AAPCS64](https://github.com/ARM-software/abi-aa/blob/main/aapcs64/aapcs64.rst) use different locations.
+
+| Job | Linux x86-64 | Linux AArch64 |
+| --- | --- | --- |
+| Pass the two 32-bit integers | `EDI`, `ESI` | `W0`, `W1` |
+| Return the 32-bit result | `EAX` | `W0` |
+| Save the return address on a direct call | `call` pushes it onto the stack | `bl` writes it to `X30` |
+
+On Arm, a second `bl` overwrites `X30`. If `step` still needs the address that leads back to `main`, it must preserve it somewhere, often on the stack. In either convention, callers must protect live values in caller-saved registers. A callee that uses a callee-saved register such as `RBX` on System V AMD64 must restore its incoming value.
+
+## Lab · Catch the call before it disappears
+
+Use a Linux shell with GCC and GNU Binutils. The small input values fit in an `int`. The cap is just a rule for this test.
+
+```bash
+work=$(mktemp -d) && cd "$work" || exit 1
+cat > calls.c <<'C'
+#include <stdio.h>
+
+static int clamp(int n) {
+    return n > 7 ? 7 : n;
+}
+
+static int step(int count, int delta) {
+    int bounded = clamp(count + delta);
+    return bounded;
+}
+
+int main(void) {
+    int result = step(3, 5);
+    printf("ticks=%d\n", result);
+    return 0;
+}
+C
+gcc -g -O0 -fno-omit-frame-pointer calls.c -o debug
+gcc -O2 calls.c -o fast
+./debug
+./fast
+objdump -d --disassemble=step debug
+objdump -d --disassemble=main fast
+```
+
+Both runs should print `ticks=7`. In the first disassembly, look for the branch to `clamp`. In the optimized `main`, look for a seven going straight into the print call. GCC can inline both functions and compute the result during compilation. Even the frame pointer, a convenient reference for locating saved values, can disappear. Counting instructions in this listing would tell you little about timing on a real workload.
+
+With GDB installed, take a [backtrace](https://sourceware.org/gdb/current/onlinedocs/gdb.html/Backtrace.html) of the test program from the same directory.
+
+```bash
+gdb -q -batch -ex 'break clamp' -ex run -ex backtrace \
+    -ex 'info args' -ex 'info frame' ./debug
+ulimit -s
+```
+
+Read from frame zero outward. Look for `clamp` with `n=8`, then `step`, then `main`. The last shell command reports the stack resource limit in KiB under Bash. For example, 8192 means 8 MiB. Recursion can exhaust available stack space, and worker threads can have different stack sizes. A single shell limit cannot predict a safe recursion depth.
+
+## What a return proves
+
+An ordinary call stays on the same thread and can run entirely in user space. A scheduler switching threads must instead arrange to resume another execution context, with its own registers and stack.
+
+Suppose a callback returns after queuing a door request. The caller can resume while the request is still in transit. Record the request ID, the device's acknowledgement and the observed door state separately. Only the interface contract tells you which of these events a successful return promises.
+
+## Check your understanding
+
+1. Which value would a plain `ret` use in our address example, seven or `0x1005`?
+2. If two recursive calls are paused at the same instruction, what distinguishes them?
+3. Why might the optimized executable have no `clamp` frame?
+
+**Answers.** The saved address `0x1005` determines where execution resumes. Seven travels through the result register. Each live recursive invocation can have its own saved state. In the optimized build, GCC can evaluate the cap before the program ever starts.
