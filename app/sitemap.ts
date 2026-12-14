@@ -12,6 +12,7 @@ import {
   ulrAllDocs,
   equationsBySource,
 } from "@/lib/content";
+import { lessons } from "@/app/os/lessons";
 import { SITE_URL as BASE_URL } from "@/lib/site";
 
 export default function sitemap(): MetadataRoute.Sitemap {
@@ -91,6 +92,12 @@ export default function sitemap(): MetadataRoute.Sitemap {
 
   return [
     ...staticPages,
+    { url: `${BASE_URL}/os/`, changeFrequency: "daily", priority: 0.8 },
+    ...lessons.map(({ permalink, date }) => ({
+      url: `${BASE_URL}${permalink}`,
+      lastModified: date,
+      priority: 0.7,
+    })),
     ...notePages,
     ...tagPages,
     ...partIndexPages,

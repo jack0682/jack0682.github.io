@@ -1,6 +1,7 @@
 /**
  * Fail the build when public source files contain non-English writing-system
  * characters or explicitly opt a rendered surface into a non-English locale.
+ * The OS course alone also permits Korean copy and locale.
  * Greek is intentionally allowed because the research corpus uses it in math.
  */
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -46,7 +47,6 @@ const self = resolve(root, "scripts/check-english-only.mjs");
 
 const nonEnglishScript = new RegExp(
   [
-    "\\p{Script=Hangul}",
     "\\p{Script=Han}",
     "\\p{Script=Hiragana}",
     "\\p{Script=Katakana}",
@@ -62,14 +62,15 @@ const nonEnglishScript = new RegExp(
 const staleLanguageMenu =
   /(?:\bEN\s*[·|/]\s*(?:KO|JA|ZH|DE|FR|ES|RU)\b|Bio\s*·\s*\d+\s+languages|other languages)/i;
 
-function hasNonEnglishLocale(line) {
+function hasUnsupportedLocale(line, korean) {
   const patterns = [
     /\b(?:lang|langTag|inLanguage)\s*=\s*(?:\{\s*)?["']([^"']+)["']/g,
     /\b(?:lang|langTag|inLanguage|locale)\s*:\s*["']([^"']+)["']/g,
     /^\s*(?:lang|langTag|inLanguage|locale)\s*:\s*([A-Za-z]{2,3}(?:[-_][A-Za-z0-9]+)*)\s*(?:[,#]|$)/g,
   ];
+  const allowed = korean ? /^(?:ko|en)(?:[-_]|$)/i : /^en(?:[-_]|$)/i;
   return patterns.some((pattern) =>
-    [...line.matchAll(pattern)].some((match) => !/^en(?:[-_]|$)/i.test(match[1])),
+    [...line.matchAll(pattern)].some((match) => !allowed.test(match[1])),
   );
 }
 
@@ -95,11 +96,14 @@ sourceFiles.push(resolve(root, "velite.config.ts"));
 
 for (const path of sourceFiles) {
   if (path === self || !existsSync(path)) continue;
+  const file = relative(root, path).replaceAll("\\", "/");
+  const korean = /^(?:app|content|out)\/os\//.test(file) || file === ".velite/osLessons.json";
   const lines = readFileSync(path, "utf8").split(/\r?\n/);
   lines.forEach((line, index) => {
     if (
       nonEnglishScript.test(line) ||
-      hasNonEnglishLocale(line) ||
+      (!korean && /\p{Script=Hangul}/u.test(line)) ||
+      hasUnsupportedLocale(line, korean) ||
       staleLanguageMenu.test(line)
     ) {
       failures.push(

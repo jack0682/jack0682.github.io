@@ -92,6 +92,22 @@ const papers = defineCollection({
     .transform((data) => computeFields({ ...data, collection: "papers" })),
 });
 
+const osLessons = defineCollection({
+  name: "OsLesson",
+  pattern: "os/*.mdx",
+  schema: s
+    .object({
+      title: s.string().min(1).max(160),
+      slug: s.slug("os"),
+      date: s.isodate(),
+      summary: s.string().min(1).max(320),
+      draft: s.boolean().default(false),
+      body: s.mdx(),
+      toc: s.toc(),
+    })
+    .transform((data) => computeFields({ ...data, collection: "os" })),
+});
+
 /* ── journal ─ dated research-log entries ─────────────────── */
 const journal = defineCollection({
   name: "JournalEntry",
@@ -305,7 +321,7 @@ export default defineConfig({
     name: "[name]-[hash:6].[ext]",
     clean: true,
   },
-  collections: { posts, papers, journal, research, notes, onnDocs, ulrDocs },
+  collections: { posts, papers, journal, osLessons, research, notes, onnDocs, ulrDocs },
   mdx: {
     // remarkTermLinks runs after gfm/math so it sees the full mdast
     // (with code/inlineCode/math nodes already typed for skip).

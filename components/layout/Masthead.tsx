@@ -12,6 +12,7 @@ const mobileNav = [
   { href: "/research/", label: "Research" },
   { href: "/papers/", label: "Papers" },
   { href: "/journal/", label: "Journal" },
+  { href: "/os/", label: "OS Daily" },
   { href: "/notes/", label: "Notes" },
   { href: "/refs/", label: "Reference" },
   { href: "/about/", label: "About" },
@@ -38,7 +39,7 @@ export function Masthead() {
           </Link>
 
           {/* Desktop nav — inline only on lg+; md still uses hamburger
-              to avoid a cramped 7-item bar between 768–1023px. */}
+              to avoid a cramped bar between 768–1023px. */}
           <nav
             aria-label="Primary"
             className="hidden items-center gap-1 sm:gap-2 lg:flex"

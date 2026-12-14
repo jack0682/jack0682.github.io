@@ -11,6 +11,7 @@ const NAV = [
   { href: "/research/", label: "Research" },
   { href: "/papers/", label: "Papers" },
   { href: "/journal/", label: "Journal" },
+  { href: "/os/", label: "OS Daily" },
   { href: "/notes/", label: "Notes" },
   { href: "/refs/", label: "Reference" },
   { href: "/about/", label: "About" },
@@ -48,6 +49,8 @@ function isSectionActive(href: (typeof NAV)[number]["href"], pathname: string) {
       return pathname === "/papers" || pathname.startsWith("/papers/");
     case "/journal/":
       return pathname === "/journal" || pathname.startsWith("/journal/");
+    case "/os/":
+      return pathname === "/os" || pathname.startsWith("/os/");
     case "/notes/":
       return (
         (pathname === "/notes" || pathname.startsWith("/notes/")) &&
