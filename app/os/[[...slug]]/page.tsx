@@ -8,18 +8,30 @@ import { Prose } from "@/components/mdx/Prose";
 import { LanguageSwitch } from "../LanguageSwitch";
 import { lessons as englishLessons, koreanLessons } from "../lessons";
 
+// Keep old permalinks and translations without continuing their lesson numbers.
+const previousEdition = new Set([
+  "execution", "registers", "decoding", "addresses", "functions", "objects", "linking", "processes",
+]);
+
+function groupLessons(entries: typeof englishLessons) {
+  return {
+    lessons: entries.filter(({ slug }) => !previousEdition.has(slug)),
+    previousLessons: entries.filter(({ slug }) => previousEdition.has(slug)),
+  };
+}
+
 const editions = {
   en: {
     series: "Operating Systems Foundations",
-    intro: "Follow a pair of encoder readings from a CPU register to a running Linux process. Each lesson pairs a worked example with an experiment you can run on your own machine.",
+    intro: "Learn how an operating system shares a computer among programs, starting with the simple act of typing a letter. The course assumes no programming experience.",
     archive: "/os/",
-    lessons: englishLessons,
+    ...groupLessons(englishLessons),
   },
   ko: {
     series: "운영체제 기초",
-    intro: "바퀴가 얼마나 돌았는지 계산하는 짧은 코드로 시작합니다. CPU는 두 수를 어떻게 더할까요? 리눅스는 그 코드를 어떻게 실행할까요? 그림을 보며 한 단계씩 따라가고, 직접 코드를 실행해 답을 확인해 보세요.",
+    intro: "글자 하나가 화면에 나타나는 과정부터 살펴보며 여러 프로그램이 한 컴퓨터를 함께 쓰는 원리를 배웁니다. 프로그래밍을 몰라도 읽을 수 있습니다.",
     archive: "/os/ko/",
-    lessons: koreanLessons,
+    ...groupLessons(koreanLessons),
   },
 };
 
@@ -55,12 +67,15 @@ async function resolvePage(params: Props["params"]) {
   const current = ko ? editions.ko : editions.en;
   const other = ko ? editions.en : editions.ko;
   const parts = ko ? slug.slice(1) : slug;
-  const index = current.lessons.findIndex((lesson) => lesson.slug === parts[0]);
+  const old = previousEdition.has(parts[0]);
+  const lessons = old ? current.previousLessons : current.lessons;
+  const translations = old ? other.previousLessons : other.lessons;
+  const index = lessons.findIndex((lesson) => lesson.slug === parts[0]);
   if (parts.length > 1 || (parts.length && index < 0)) notFound();
-  const lesson = current.lessons[index];
-  const peer = other.lessons.find((item) => item.slug === lesson?.slug);
+  const lesson = lessons[index];
+  const peer = translations.find((item) => item.slug === lesson?.slug);
   const alternate = lesson ? peer?.permalink : other.archive;
-  return { ...current, ko, index, lesson, peer, alternate };
+  return { ...current, lessons, ko, index, lesson, peer, alternate };
 }
 
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
@@ -81,12 +96,16 @@ function displayDate(date: string, ko: boolean) {
   return ko ? iso.split("-").map(Number).join(". ") + "." : iso;
 }
 
+function englishCourse(slug: string) {
+  return previousEdition.has(slug) ? editions.en.previousLessons : editions.en.lessons;
+}
+
 function lessonNumber(slug: string) {
-  return englishLessons.findIndex((lesson) => lesson.slug === slug) + 1;
+  return englishCourse(slug).findIndex((lesson) => lesson.slug === slug) + 1;
 }
 
 function Archive({ ko }: { ko: boolean }) {
-  const { series, intro, lessons } = ko ? editions.ko : editions.en;
+  const { series, intro, lessons, previousLessons } = ko ? editions.ko : editions.en;
   const latest = lessons.at(-1);
   return (
     <Container lang={ko ? "ko" : "en"} className="max-w-[56rem] pt-10 pb-20 [&:lang(ko)]:break-keep sm:pt-16">
@@ -108,27 +127,48 @@ function Archive({ ko }: { ko: boolean }) {
           </div>
         )}
       </header>
-      <section className="mt-12">
-        <h2 className="mb-4 font-mono text-xs tracking-widest text-muted">
-          {ko ? `전체 강의 · 총 ${lessons.length}강` : `LESSONS / ${String(lessons.length).padStart(2, "0")}`}
-        </h2>
-        <ol className="divide-y divide-rule border-y border-rule">
-          {lessons.map((lesson) => (
-            <li key={lesson.slug}>
-              <Link href={lesson.permalink} className="group flex items-baseline gap-4 py-6 sm:gap-7">
-                <span className="shrink-0 font-display text-2xl text-accent">{String(lessonNumber(lesson.slug)).padStart(2, "0")}</span>
-                <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-                  <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-                    <h3 className="text-xl font-semibold leading-snug text-balance group-hover:text-accent">{lesson.title}</h3>
-                    <time className="font-mono text-xs text-muted" dateTime={lesson.date}>{displayDate(lesson.date, ko)}</time>
+      {ko && !latest && editions.en.lessons.length > 0 && (
+        <Link className="mt-6 inline-block text-accent hover:underline" href={editions.en.lessons[0].permalink}>
+          새 강의 1강 영어로 읽기 →
+        </Link>
+      )}
+      {latest && (
+        <section className="mt-12">
+          <h2 className="mb-4 font-mono text-xs tracking-widest text-muted">
+            {ko ? `전체 강의 · 총 ${lessons.length}강` : `LESSONS / ${String(lessons.length).padStart(2, "0")}`}
+          </h2>
+          <ol className="divide-y divide-rule border-y border-rule">
+            {lessons.map((lesson) => (
+              <li key={lesson.slug}>
+                <Link href={lesson.permalink} className="group flex items-baseline gap-4 py-6 sm:gap-7">
+                  <span className="shrink-0 font-display text-2xl text-accent">{String(lessonNumber(lesson.slug)).padStart(2, "0")}</span>
+                  <div className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                    <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+                      <h3 className="text-xl font-semibold leading-snug text-balance group-hover:text-accent">{lesson.title}</h3>
+                      <time className="font-mono text-xs text-muted" dateTime={lesson.date}>{displayDate(lesson.date, ko)}</time>
+                    </div>
+                    <p className="mt-2 leading-7 text-muted">{lesson.summary}</p>
                   </div>
-                  <p className="mt-2 leading-7 text-muted">{lesson.summary}</p>
-                </div>
-              </Link>
-            </li>
-          ))}
-        </ol>
-      </section>
+                </Link>
+              </li>
+            ))}
+          </ol>
+        </section>
+      )}
+      {previousLessons.length > 0 && (
+        <details className="mt-10 border-y border-rule py-4">
+          <summary className="cursor-pointer text-sm font-medium text-muted">
+            {ko ? "이전 강의 모음" : "Previous edition"} · {previousLessons.length}
+          </summary>
+          <ol className="mt-3 list-decimal pl-6">
+            {previousLessons.map((item) => (
+              <li key={item.slug} className="py-2 pl-2">
+                <Link className="hover:text-accent hover:underline" href={item.permalink}>{item.title}</Link>
+              </li>
+            ))}
+          </ol>
+        </details>
+      )}
     </Container>
   );
 }
@@ -151,7 +191,8 @@ export default async function OsPage({ params }: Props) {
       </div>
       <header className="my-9">
         <p className="text-sm text-muted">
-          {ko ? `총 ${englishLessons.length}강 중 ${lessonNumber(lesson.slug)}강` : `Lesson ${index + 1} of ${lessons.length}`} · <time dateTime={lesson.date}>{displayDate(lesson.date, ko)}</time>
+          {previousEdition.has(lesson.slug) && (ko ? "이전 강의 · " : "Previous edition · ")}
+          {ko ? `총 ${englishCourse(lesson.slug).length}강 중 ${lessonNumber(lesson.slug)}강` : `Lesson ${index + 1} of ${lessons.length}`} · <time dateTime={lesson.date}>{displayDate(lesson.date, ko)}</time>
         </p>
         <h1 className="mt-3 font-display text-3xl font-semibold leading-snug tracking-tight text-balance sm:text-4xl">{lesson.title}</h1>
         <p className="mt-4 leading-8 text-muted">{lesson.summary}</p>
