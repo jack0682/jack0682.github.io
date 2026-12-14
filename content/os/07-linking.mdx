@@ -79,7 +79,13 @@ control.o:0000000000000000 T step
 
 Read the top arrow in the figure as a request. The `U` stands for undefined in this file. Now read the bottom arrow as an offer. The uppercase `T` identifies a global definition in the text section, where executable instructions live. The zeros mean the function starts at offset zero within its section in this object file. Its address in a running program will be determined later.
 
-<Figure src="/images/os/07.webp" alt="The linker matches the undefined step symbol from main.o with the definition from control.o." width={1774} height={887} />
+<Figure
+  src="/images/os/07.webp"
+  alt="The linker matches the undefined step symbol from main.o with the definition from control.o."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 7.1</strong> In main.o, U means that step is undefined in this file. The linker matches the call to the definition of step marked T in control.o.</>}
+/>
 
 The **linker** combines these inputs to make an executable. Predict the result if you give it only the top arrow. The file `control.o` already exists in the same directory. Will GCC include it automatically?
 

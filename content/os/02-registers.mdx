@@ -39,7 +39,13 @@ Suppose register A holds 3 and register B holds 5. Connect B's output to A's inp
 
 Before the edge, A already has 5 waiting at its input. Its output still reads 3. B has 3 waiting at its input and still reads 5 at its output. Each register samples the other register's **old** value. After a short propagation delay, A reads 5 and B reads 3.
 
-<Figure src="/images/os/02.webp" alt="At the same rising edge, A changes from 3 to 5 and B changes from 5 to 3." width={1774} height={887} />
+<Figure
+  src="/images/os/02.webp"
+  alt="At the same rising edge, A changes from 3 to 5 and B changes from 5 to 3."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 2.1</strong> At the dashed line, each register reads the other’s previous value. That’s why B gets 3 even as A changes to 5.</>}
+/>
 
 Read the figure from left to right as time passes. The dashed line marks a single shared edge. Follow the 3 from A on the left to B on the right, then do the same for the 5. The figure shows the values on either side of the update and leaves out the tiny physical delay.
 

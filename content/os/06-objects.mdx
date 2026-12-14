@@ -17,7 +17,13 @@ Read `left.add(2)` from left to right. The part before the dot names the **recei
 
 The figure shows the starting counts. Trace just the top arrow first. Read `&left` as “the address of left.” Inside this ordinary member function, the pointer [`this`](https://eel.is/c++draft/expr.prim.this) holds that address. Now trace the lower arrow for a second call. The same instructions receive a different address.
 
-<Figure src="/images/os/06.webp" alt="Two possible calls to Counter::add. The receiver is either left with 3 ticks or right with 5 ticks." width={1774} height={887} />
+<Figure
+  src="/images/os/06.webp"
+  alt="Two possible calls to Counter::add. The receiver is either left with 3 ticks or right with 5 ticks."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 6.1</strong> Each arrow shows a separate call. In <code>left.add(2)</code>, <code>this</code> points to the left counter, so only its count rises from 3 to 5.</>}
+/>
 
 Imagine the left counter begins at byte address 1000 and the right at 1004. These example addresses assume four bytes per counter. In our simple layout the first field begins zero bytes from the start of the object. This distance is called the field's **offset**. The computer can find the integer to update by adding that offset to the address it receives.
 

@@ -90,7 +90,13 @@ A **page** is a chunk of virtual memory. A **frame** is a chunk of physical RAM 
 
 This is **copy-on-write**. Linux can postpone the cost of copying until a write makes it necessary.
 
-<Figure src="/images/os/08.webp" alt="After fork, parent and child both map frame A containing 10. After the child writes, the parent still maps A and the child maps frame B containing 99." width={1774} height={887} />
+<Figure
+  src="/images/os/08.webp"
+  alt="After fork, parent and child both map frame A containing 10. After the child writes, the parent still maps A and the child maps frame B containing 99."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 8.1</strong> After fork, both arrows point to frame A. When the child writes 99, only its arrow moves to frame B, so the parent still reads 10 from A.</>}
+/>
 
 Suppose `ticks` is 16 bytes from the start of the page. After the write, that same offset leads the parent to byte 16 in A and the child to byte 16 in B, counting from zero. The program can print the same virtual address in both processes while reading different values. Those addresses alone can't establish when the copy happened. An earlier write elsewhere on the page might have triggered it.
 

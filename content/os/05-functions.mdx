@@ -19,7 +19,13 @@ Read `step(3, 5)` as a request to run the function `step` with two input values,
 
 Read the left column from the bottom up to reconstruct those three steps. The black box marks the function currently executing on this thread. A white box marks a call with work left to do.
 
-<Figure src="/images/os/05.webp" alt="While clamp runs, main and step wait below it. After clamp returns, step resumes above main." width={1774} height={887} />
+<Figure
+  src="/images/os/05.webp"
+  alt="While clamp runs, main and step wait below it. After clamp returns, step resumes above main."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 5.1</strong> The black box marks the running function. When clamp returns 7, its caller step resumes while main waits for step to finish.</>}
+/>
 
 Now move to the right column. One box has disappeared. Since eight exceeds seven, `clamp` has returned seven to `step`. The white `main` box is still there. It will become active only after `step` returns that seven a second time.
 

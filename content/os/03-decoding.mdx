@@ -78,7 +78,13 @@ Return to our original inputs, `x1 = 3` and `x2 = 5`. Exclusive OR (XOR) gives a
 
 The leading hex digit 4 expands to `0100`. Those four positions are bits 31, 30, 29 and 28, so the only one sits at **bit 30**. The figure zooms in on the seven leftmost bits of each instruction. Start at bit 31 on the left and compare the second box in each row.
 
-<Figure src="/images/os/03.webp" alt="The seven funct7 bits read 0000000 for ADD and 0100000 for SUB. Only bit 30 differs." width={1774} height={887} />
+<Figure
+  src="/images/os/03.webp"
+  alt="The seven funct7 bits read 0000000 for ADD and 0100000 for SUB. Only bit 30 differs."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 3.1</strong> Compare the second column from the left. In this pair of instructions, flipping bit 30 changes 3 + 5 to 3 − 5 while the register numbers stay the same.</>}
+/>
 
 That single change takes `funct7` from `0000000` to `0100000`. With opcode `0x33` and `funct3` fixed at `000`, the [RISC-V encoding table](https://raw.githubusercontent.com/riscv/riscv-opcodes/master/extensions/rv_i) selects SUB. The register numbers stay the same, so `sub x3, x1, x2` asks for `3 − 5`. In a different instruction family bit 30 can have a different job.
 

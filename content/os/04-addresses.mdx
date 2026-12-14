@@ -31,7 +31,13 @@ A running program, or **process**, normally works with **virtual addresses** (VA
 
 Read the top row of the figure from VA to PA, then repeat for the bottom row. Both processes ask to read `0x1000`. They use separate page tables, so in this example A reaches `0xA000` and B reaches `0xF000`.
 
-<Figure src="/images/os/04b.webp" alt="Virtual address 0x1000 maps to physical address 0xA000 in process A and 0xF000 in process B." width={1774} height={887} />
+<Figure
+  src="/images/os/04b.webp"
+  alt="Virtual address 0x1000 maps to physical address 0xA000 in process A and 0xF000 in process B."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 4.1</strong> Both processes read virtual address 0x1000. Their page tables lead to different physical addresses, so the two reads can return different values.</>}
+/>
 
 Suppose each page holds 4 KiB, or 4,096 bytes. An **offset** counts bytes from a starting address. The first byte has offset 0. To locate `0x1008`, subtract the start of its page, `0x1000`. The offset is eight bytes. Translation changes the page base and keeps this offset.
 
@@ -80,7 +86,13 @@ First try a smaller number. Two bytes can hold 65,536 different values. The low 
 
 Now find `78` in each row of the figure. It contributes single units to `0x12345678` in both rows. The column tells you where to find it in memory. If the number starts at `0x1000`, column `+0` means `0x1000` and column `+3` means `0x1003`.
 
-<Figure src="/images/os/04.webp" alt="At offsets zero through three, little-endian stores 78 56 34 12 and big-endian stores 12 34 56 78." width={1774} height={887} />
+<Figure
+  src="/images/os/04.webp"
+  alt="At offsets zero through three, little-endian stores 78 56 34 12 and big-endian stores 12 34 56 78."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 4.2</strong> Both rows store 0x12345678. The least significant byte, 78, comes first in little-endian order and last in big-endian order.</>}
+/>
 
 The top row puts `78` at the lowest address and the bottom row puts it at the highest. Only whole bytes move. The bits within each byte keep their order.
 
