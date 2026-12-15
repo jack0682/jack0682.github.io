@@ -3,32 +3,32 @@ title: "Characters and Character Encodings"
 slug: characters-and-encodings
 lessonNumber: 11
 date: 2026-12-15
-summary: "Two plant labels each carry two characters. One takes twice as many bytes to save. Work out the exact UTF-8 bytes, then follow a reader that receives one syllable across two reads."
+summary: "Unicode assigns numbers to characters. UTF-8 represents those numbers with one to four bytes each. Learn to calculate file sizes and decode text when a read ends inside a character."
 ---
 
-The nursery prints a short label for every tray of seedlings. The first mark tells a worker which greenhouse to visit. The second identifies a batch. An editor has two labels open, each in its own tiny text file. On the first label the worker has typed `AA`. On the other, the worker has kept the first A and replaced the second one with the Korean syllable pronounced *bom*, the word for spring.
+A **character encoding** specifies how to represent text as bytes. When you save a plain text file, the editor encodes the text and writes the resulting bytes. When you open it, the operating system supplies the bytes and the editor **decodes** them to recover the text. With **UTF-8**, different characters can take different numbers of bytes. This affects both the size of the file and how the editor reads it.
 
-Both labels fit the printer's limit of two characters. A file listing reports **2 bytes** for the first file and **4 bytes** for the second. The worker enlarges the type until each label fills the screen. The sizes stay at 2 and 4. Then the worker replaces the first A on the second label with another copy of the syllable. The file grows to **6 bytes**.
+For example, capital `A` takes one byte in UTF-8. The Korean syllable pronounced *bom* (spring), stored as a single precomposed character, takes three. With no extra bytes for a line ending or a file signature, `AA` takes **1 + 1 = 2 bytes**. Replacing the second A with that syllable gives **1 + 3 = 4 bytes**. Replacing both gives **3 + 3 = 6 bytes**. Each result still displays two characters.
 
 <Figure
   src="/images/os/characters/tags.webp"
   alt="Two plant tags marked AA and A followed by the Korean syllable for spring, with byte tiles below each tag."
   width={1942}
   height={809}
-  caption={<><strong>Figure 11.1</strong> The first A costs one byte on either tag. Replacing just the second A adds two bytes to the file.</>}
+  caption={<><strong>Figure 11.1</strong> Each pair of hexadecimal digits below a label represents one byte. Both files start with 41 for A. The second file continues with EB B4 84 for one Hangul syllable.</>}
 />
 
-The right-hand tag gives us a specimen we can follow all the way through the lesson. I will use *A followed by bom* to refer to those two marks. The italic word *bom* names the single syllable printed in the figure. Typing the three Latin letters `b`, `o`, `m` would make a different label, with a surprisingly similar file size.
+In the figure, the right-hand label contains one Latin letter and one Hangul syllable. We will call that sequence **A + syllable**. The plus sign separates the two parts in the explanation. The file contains just the bytes `41 EB B4 84`. Writing the pronunciation as three Latin letters, `bom`, would produce different bytes.
 
-Here are the conditions of the measurement. The editor saves **plain text** in **UTF-8**, a rule for writing text as a sequence of bytes. It saves each copy of the syllable as one precomposed character. It adds no line ending, identifying prefix, or formatting information. We count the bytes a program could read from the file, excluding its name and the space the storage device sets aside for it. Later we will relax these conditions one at a time.
+The four-byte file illustrates a problem that arises even when every byte is stored correctly. Suppose a program reads two bytes at a time. The first read returns `41 EB`. The editor can display A from `41`, but `EB` is only the first byte of the syllable. The decoder has to retain information from that read until the next two bytes, `B4 84`, arrive.
 
-In [Lesson 10](/os/bytes-and-data-size/) a picture needed exactly one byte per sample because the format gave every sample the same size. For these labels the first character takes one byte in both files. The difference lies entirely in the second position. By the time we have worked out why that position needs three bytes, we will also know how a reader discovers where it ends.
+In [Lesson 10](/os/bytes-and-data-size/) we located a grayscale sample by multiplying its index by the fixed sample size. Locating a character in UTF-8 requires knowing the lengths of the preceding encodings. We will derive those lengths from the bytes, then use the same rules to distinguish an incomplete read from a damaged file.
 
-## The letter that survives a change of font
+## Characters identify text and glyphs determine its appearance
 
-Imagine that the person preparing the labels sends a colleague just the text of the first label. One computer uses a narrow typeface with small feet on its capital letters. The other uses a heavy typeface with blunt ends. The colleague can still look for the letter A, replace it with B, and send the result back. This exchange works because the two programs agree on the identity of a letter even when they draw it differently.
+An **abstract character** is a unit of textual information, such as a letter, punctuation mark or accent. A **glyph** is a shape that a font supplies to draw text. A plain text file records the character. Changing the font in an editor changes the glyphs it displays while leaving the file bytes unchanged.
 
-An **abstract character** is a unit of information in a writing system, such as a particular letter, punctuation mark, or accent. A **glyph** is a shape a font supplies for drawing text. A font can offer several shapes for a single character. The software that lays out a line chooses shapes, sizes them, and sets them in position. A screen then needs a pattern of pixels for the result.
+To display A, the text layout software selects a glyph from the chosen font, scales it to the requested size and positions it on the line. The rendering software converts the shape into pixels. A search for A can operate on the underlying text even when different fonts produce the three shapes below.
 
 <Figure
   src="/images/os/characters/glyphs.webp"
@@ -38,27 +38,27 @@ An **abstract character** is a unit of information in a writing system, such as 
   caption={<><strong>Figure 11.2</strong> All three shapes can come from one stored value. The choice of font can wait until the reader draws the letter.</>}
 />
 
-Suppose we saved an image of one of those cards instead. In the one-byte gray format from Lesson 10, a 20 by 30 rectangle of samples needs 600 bytes for its pixels. Doubling both dimensions makes it 40 by 60, or 2,400 bytes. There is no letter-shaped exception in that multiplication. The white regions inside and around the A have sample positions too.
+Saving the rendered pixels as an image gives a different size calculation. At one byte per gray sample, an image 20 pixels wide and 30 pixels high requires 20 × 30 = 600 bytes of raster data. Doubling both dimensions increases that to 40 × 60 = 2,400 bytes. Saving the letter itself in UTF-8 takes one byte at either display size.
 
-The text file can leave those decisions to the reader. It needs a way to say which letter to draw. For the three cards the answer is the same. This also explains a common experience when opening a document on a new computer. A reader may have identified a character perfectly and still draw an empty box because none of its available fonts supplies a suitable shape. A colleague with a different font can open the very same bytes and see the intended letter.
+Decoding and rendering can fail independently. A program can correctly decode A and still show a placeholder box if none of the available fonts contains a suitable glyph. Installing a font with that glyph can fix the display without changing the file.
 
 The relation can run in the other direction as well. A typeface may join the letters `f` and `i` into one shape called a **ligature**. Searching for the two letters still makes sense. Counting the shapes sent to the screen would tell us little about how much text the editor saved. [Chapter 2 of the Unicode Standard](https://www.unicode.org/versions/Unicode17.0.0/core-spec/chapter-2/) illustrates how characters, fonts, and glyphs fit together.
 
-## Agreeing on a number for each character
+## Unicode code points identify characters by number
 
-Two programs could share a small list of greenhouse codes. They might put A in entry 1 and B in entry 2. That would work until the nursery sent a file to an ordinary text editor. The editor would need a copy of the nursery's list, including every revision that ever changed an entry.
+A **code point** is a numbered position in the Unicode standard. **Unicode** assigns characters to these positions and specifies their names and properties. For example, U+0041 identifies LATIN CAPITAL LETTER A. A program can use this common identifier to exchange text with another program that uses a different font.
 
-A common numbering system lets independent programs exchange text. **Unicode** defines a space of numbered positions. Each position is a **code point**. Unicode assigns characters to positions and gives them names and properties. Some positions remain unassigned. Having a number within the space tells us where to look, while the standard tells us what, if anything, occupies that position.
+Some positions remain unassigned. This distinction matters when reading a file. An older editor may correctly decode a code point even if its version of Unicode has no name for the character and its fonts have no glyph for it.
 
 The number assigned to LATIN CAPITAL LETTER A is 65. The number assigned to HANGUL SYLLABLE BOM is 48,388. These are identifiers. A larger identifier carries no information about the width of the printed sign, the number of strokes in it, or how often people use it.
 
-A table of Unicode characters usually prints the two identifiers as **U+0041** and **U+BD04**. The `U+` signals a Unicode code point. The digits that follow use **hexadecimal**, a way to write an integer in base sixteen. The added zeros on the left of `0041` help readers recognize the notation. They cost our file nothing. The editor is free to use a different rule to write the number into the file.
+Unicode tables usually print these identifiers as **U+0041** and **U+BD04**. The prefix `U+` signals a Unicode code point. The digits that follow use **hexadecimal**, a way to write an integer in base sixteen. The leading zeros in `0041` are part of the notation. Saving the letter A in UTF-8 writes a single byte. Typing the six symbols `U+0041` into a text file instead writes six bytes.
 
-That leaves two separate agreements to make. Given the intended capital letter, both programs must pick the number 65. Given that number, both must agree on the bytes that will represent it. Unicode supplies the assignment and defines several ways to carry the numbers. Our editor chose UTF-8 for the second job. A different choice can preserve every code point and change every boundary between them in the file.
+An **encoder** takes the sequence of Unicode values and produces bytes according to a chosen encoding. A **decoder** applies the corresponding rules to those bytes to recover the sequence. UTF-8 stores U+0041 as `41`. UTF-16 in little-endian byte order stores it as `41 00`. The character and its code point are identical in the two files.
 
-## Reading a byte in two digits
+## Hexadecimal notation uses two digits per byte
 
-The numbers on the tiles under the plant labels are a compact way of printing bits on paper. Each tile represents one byte. A byte has eight bit positions. Split it into a left half and a right half. Either half has four positions and therefore sixteen possible patterns. We can give each pattern a single digit if we have sixteen digits available.
+One hexadecimal digit represents four bits, because four bits have 2 × 2 × 2 × 2 = 16 patterns. Splitting an eight-bit byte into two four-bit groups gives exactly two digits. This is how to read the byte values printed under each label in Figure 11.1.
 
 Hexadecimal uses `0` through `9` for the first ten values and `A` through `F` for the remaining six. Within a group of four bits the weights are 8, 4, 2, and 1, just as in [Lesson 9](/os/binary-place-value/). For example, `1011` adds up to 8 + 2 + 1 = 11, so we write it as `B`. The group `1101` adds up to 8 + 4 + 1 = 13, so we write it as `D`.
 
@@ -86,15 +86,15 @@ B       D       0       4
                 48,388
 ```
 
-One easy mistake here leads to a very plausible file. The worker sees the tile `41` under the A and types the digits `4` and `1` into a new document. Those digits are themselves characters. Their code points are U+0034 and U+0031. In UTF-8 the editor saves two bytes, `34 31`. A colleague opening the file sees the two digits again.
+There is a difference between writing a byte value in hexadecimal and saving the printed digits as text. Typing `41` into a document produces two characters, `4` and `1`. Their code points are U+0034 and U+0031. A UTF-8 editor saves them as two bytes, `34 31`. Typing A gives the single byte `41`.
 
 This distinction will matter every time we inspect a file. A program that displays a file as pairs of hexadecimal digits is giving us a **hex dump**, a printed account of the bytes. The spaces between the pairs are part of the display. Saving a copy of that account as text would create a new file with its own bytes for the digits and spaces.
 
-## Why one byte works for A
+## UTF-8 encodes each ASCII character in one byte
 
-One byte gives us 256 patterns. We could assign one pattern to each of 256 entries in a local alphabet, but there would be no pattern left for a 257th entry. Unicode has room for numbers from U+0000 through U+10FFFF. The upper endpoint is 1,114,111 in decimal. Even if most of today's labels use just a handful of letters, a general text editor needs a way to carry numbers that large.
+UTF-8 uses a **variable-length encoding**. Each eligible Unicode value takes one, two, three or four bytes. A single byte has only 256 patterns, while Unicode code points range from U+0000 through U+10FFFF, or 0 through 1,114,111 in decimal. A single byte per value would be insufficient for this range.
 
-A simple design would reserve four bytes for every number. A reader could locate the tenth number by skipping nine groups of four bytes. The price would be four bytes for every ordinary A on every tray. UTF-8 makes a different trade. Small numbers can use a short representation. Each first byte gives the reader enough information to determine how many bytes to expect for this number.
+A fixed-width encoding that reserved four bytes per value would make the tenth value easy to locate at byte offset 9 × 4 = 36. It would also use 40 bytes for ten capital As. UTF-8 uses just 10 bytes for those ten As. To find the tenth value in arbitrary UTF-8 text, a decoder can determine the length of each of the preceding nine values from its first byte.
 
 The shortest form comes from an earlier agreement called **ASCII**. ASCII uses seven bits to distinguish 128 values, including the Latin letters, digits, spaces, and some controls such as a line feed. A capital A already had the value 65 in this system. UTF-8 preserves these assignments and stores each value in a single byte with the high bit clear.
 
@@ -102,9 +102,9 @@ Write 65 as a sum of powers of two. Only 64 and 1 contribute, giving the seven b
 
 This is why a small example can conceal the encoding step. The code point U+0041 and the byte `41` seem almost interchangeable. An editor that simply kept the lowest eight bits of each number would even pass a test made entirely of ASCII text. Applied to U+BD04, the same shortcut would throw away `BD` and leave just `04`. Every one of U+0004, U+0104, and U+BD04 would then have the same record. A reader could never recover which one the writer meant.
 
-## How a reader finds the next boundary
+## UTF-8 prefixes specify sequence length and continuation bytes
 
-A person looking at `41 EB B4 84` can see the spaces we inserted. A reader receives four consecutive bytes without spaces. UTF-8 builds a small amount of structural information into the bytes themselves. In the patterns below, a written zero or one is fixed by the encoding. Each `x` stands for a bit we can fill with part of the number. These variable bits are often called the **payload**.
+A UTF-8 decoder determines the expected length of a sequence from the leading bits of the first byte. For example, `41` starts with a zero bit and is complete in one byte. `EB` starts with `1110` and begins a three-byte sequence. The file contains no spaces between bytes. In the table, a 0 or 1 is fixed by the encoding, and each `x` holds one bit of the Unicode value. These variable bits are the **payload**.
 
 | Bytes | First byte | Later bytes | Bits |
 | --- | --- | --- | --- |
@@ -113,7 +113,7 @@ A person looking at `41 EB B4 84` can see the spaces we inserted. A reader recei
 | 3 | `1110xxxx` | `10xxxxxx` | 16 |
 | 4 | `11110xxx` | `10xxxxxx` | 21 |
 
-Count the payload bits by adding the spaces in the first byte to six for each later byte. The three-byte row gives 4 + 6 + 6 = 16.
+Count the payload bits in the first byte and add six for each continuation byte. The three-byte form provides 4 + 6 + 6 = 16 payload bits. For `EB B4 84`, the prefixes occupy the remaining 4 + 2 + 2 = 8 bits of the 24 stored bits.
 
 The first row reserves the entire lower half of the byte values for ASCII. The other rows all begin with a one. Within that upper half, a byte beginning with `10` has a special job. It carries six more bits of a number that has already started. We call it a **continuation byte**. Every multibyte start begins with at least two ones. That makes it possible to tell a start from a continuation by looking at the byte itself.
 
@@ -131,9 +131,9 @@ The same reasoning gives 2,047 as the largest number in eleven bits and 65,535 a
 
 The two tables answer different questions. The first gives space to put bits. The second tells us when we may use that space. Twenty-one positions could hold numbers all the way up to 2,097,151, so the shape of the four-byte form alone would accept too much. [RFC 3629, sections 3 and 4](https://www.rfc-editor.org/rfc/rfc3629) gives the construction and the exact restrictions on the bytes.
 
-## Building the three bytes for one syllable
+## Encoding U+BD04 as EB B4 84 and decoding it again
 
-Return to the second position on the label. U+BD04 has value 48,388. That puts it safely in the first part of the three-byte range. Now the table has done its job. We know exactly how many spaces to leave for bits from the number, and we know which other bits the reader will use to join the pieces.
+U+BD04 is 48,388 in decimal. It falls between 2,048 and 55,295, so UTF-8 requires three bytes. The first byte starts with `1110`, and each of the next two starts with `10`. That leaves four bits for the value in the first byte and six bits in each of the other two.
 
 Start with the four hexadecimal digits. Convert each to four bits, keeping all four bits even for the zero digit. Then move the dividers. The three-byte form needs groups of four, six, and six bits, in that order.
 
@@ -157,7 +157,7 @@ The middle group is the easiest place to lose track of a bit. The four bits of D
   caption={<><strong>Figure 11.4</strong> The first block begins with 1110. The two blocks beginning with 10 complete the same syllable.</>}
 />
 
-We can check the work by taking the reader's side of the exchange. The first byte starts with `1110`, promising two more bytes. Both of those start with `10`. After removing these fixed bits, the reader has the numbers 11, 52, and 4. Appending six bits to a number shifts its old bits six places to the left. Each place doubles their value, so six places multiply it by 64. The new bits then fill the six empty places.
+To decode `EB B4 84`, first check the prefixes. The first byte starts with `1110` and both following bytes start with `10`. Removing the fixed bits leaves `1011`, `110100` and `000100`, or 11, 52 and 4 in decimal. Appending six bits shifts the accumulated value six positions left. Each position doubles its value, so six positions multiply it by 64. Then add the value of the six new bits.
 
 ```text
 First four bits               11
@@ -169,9 +169,9 @@ The result is in the allowed three-byte range and gives us U+BD04 again. The rea
 
 A tempting alternative is to save the two bytes `BD 04` directly. That would preserve all sixteen bits of the number. It would also put a byte starting with `10` at the beginning of the syllable. A UTF-8 reader would see a continuation with no start. The extra byte we spent lets the writer mix short and long values in the same stream while giving the reader a way to find and check their boundaries.
 
-## Predicting the size of a line
+## Calculating UTF-8 byte counts and offsets
 
-We can now account for every byte the worker saw. The second row below keeps the first A. In the third row we replace that A as well. All four rows use UTF-8. The last row records the result of typing the pronunciation in Latin letters.
+To calculate the size of a UTF-8 string, add the encoded lengths of its individual Unicode values. These examples use the precomposed syllable U+BD04 and omit line endings and signatures.
 
 | Label | Hex | Code points | Bytes |
 | --- | --- | --- | --- |
@@ -180,9 +180,9 @@ We can now account for every byte the worker saw. The second row below keeps the
 | Two syllables | `EB B4 84 EB B4 84` | 2 | 6 |
 | Abom | `41 62 6F 6D` | 4 | 4 |
 
-Each replacement removes one byte and introduces three. The net increase is two. The second and fourth rows occupy exactly the same amount of space even though they have different numbers of code points. A file listing alone cannot tell the nursery which spelling arrived.
+Replacing A with U+BD04 removes one byte and adds three, a net increase of two. Comparing the second and fourth rows gives another result. Two code points and four code points can both occupy four bytes. The file size alone cannot determine the code point count.
 
-To see all four sizes in one line, imagine a longer label with A, the accented letter é, the syllable, and a seedling symbol. For this line the editor uses U+00E9 for é and U+1F331 for the seedling. The first number is 233, which fits the two-byte form. The second is 127,793, large enough to need four bytes. The seedling takes the same number of bytes as four plain letters even when drawn small enough to fit in the margin.
+A single string can contain all four encoding lengths. Consider A, the accented letter é, the Hangul syllable and a seedling symbol in that order. The code point for é is U+00E9, or 233, in the two-byte range. The seedling is U+1F331, or 127,793, in the four-byte range.
 
 ```text
 A           U+0041     01000001                            41
@@ -191,13 +191,13 @@ Syllable    U+BD04     11101011 10110100 10000100          EB B4 84
 Seedling    U+1F331    11110000 10011111 10001100 10110001 F0 9F 8C B1
 ```
 
-We can do the accounting before we have a single pixel to print. For every value in the one-byte range, add one. For every value in the two-byte range, add two, and so on. This line takes 1 + 2 + 3 + 4 = 10 bytes. Printing the seedling larger changes the work the printer has to do, while replacing the seedling with another A reduces the stored length to seven.
+The string occupies 1 + 2 + 3 + 4 = 10 bytes. Replacing the seedling with A reduces the length to 1 + 2 + 3 + 1 = 7 bytes. Changing the display size of the seedling leaves the original ten bytes unchanged.
 
 There is a useful consequence for finding positions. A **byte offset** counts how many bytes precede a location, starting at zero. The four values in this example start at offsets 0, 1, 3, and 6. We got 6 by adding the lengths of the first three. An editor that often needs to jump to a position in a large document can remember some of these sums in an index. Without that extra information, the position of the fourth value depends on the contents of the first three.
 
-## The same label in UTF-16
+## UTF-16 code units and byte order
 
-The nursery buys a printer whose manual calls for UTF-16LE. A conversion program opens the second file, recovers U+0041 and U+BD04, and writes them using the requested encoding. The file listing still says four bytes. A comparison of the files shows that only the first byte stayed the same.
+**Transcoding** converts text from one encoding to another. To convert `41 EB B4 84` from UTF-8 to UTF-16LE, a program first decodes the bytes to U+0041 and U+BD04 and then encodes those values in UTF-16LE. The result, `41 00 04 BD`, also occupies four bytes. The boundary between the characters moves from offset 1 to offset 2.
 
 <Figure
   src="/images/os/characters/encodings.webp"
@@ -209,7 +209,7 @@ The nursery buys a printer whose manual calls for UTF-16LE. A conversion program
 
 A **code unit** is the basic fixed-size piece an encoding form uses to build its representations. UTF-8 uses eight-bit code units. Each one occupies a byte. UTF-16 uses sixteen-bit code units. Each one occupies two bytes when stored in a file. For scalar values through U+FFFF, UTF-16 can put the whole number in one such unit. Our two units are therefore `0041` and `BD04`.
 
-To put these units in a file, the writer has to decide which byte of each unit comes first. In `0041`, the `00` is the high byte, worth multiples of 256, and `41` is the low byte, worth individual ones. **Little-endian** order puts the low byte first, hence the LE in the printer manual. **Big-endian** order puts the high byte first. In either case, the unit for A comes before the unit for the syllable.
+To store a 16-bit unit in a file, the encoder must specify which byte comes first. In `0041`, the `00` is the high byte, worth multiples of 256, and `41` is the low byte, worth individual ones. **Little-endian** order (LE) puts the low byte first. **Big-endian** order (BE) puts the high byte first. Both preserve the order of the code units.
 
 | Encoding | A | Syllable | Whole label |
 | --- | --- | --- | --- |
@@ -225,13 +225,13 @@ The seedling shows why the unit size matters even inside UTF-16. U+1F331 exceeds
 
 To number those positions starting at zero, subtract 65,536 from 127,793. The result, 62,257, is 60 groups of 1,024 with 817 left over. Add 60 to the first set's base of hexadecimal `D800` and 817 to the second set's base of `DC00`. We get the units `D83C DF31`. In little-endian order the file contains `3C D8 31 DF`. We exchanged the bytes within each unit and kept the two units in order. [Chapter 3 of the Unicode Standard](https://www.unicode.org/versions/Unicode17.0.0/core-spec/chapter-3/) defines these forms and their byte orders.
 
-Now suppose the printer skips conversion and reads our original UTF-8 file as UTF-16LE. It groups the bytes as `41 EB` and `B4 84`, yielding U+EB41 and U+84B4. Both are legal scalar values. The printer can finish decoding without detecting the mistake. We need an agreement about the encoding, perhaps in a file format or a printer setting, even when every byte passes the reader's checks.
+If a program instead interprets the original UTF-8 bytes as UTF-16LE, it groups them as `41 EB` and `B4 84`, yielding U+EB41 and U+84B4. Both are legal scalar values, so the decoder can finish without reporting an error. Successful decoding alone cannot establish that the program chose the correct encoding. A file format or an explicit setting can supply that information.
 
-## When two characters really means two places to edit
+## Grapheme clusters, code points and normalization
 
-There was an assumption hidden in the printer's limit of two characters. The workers meant two places where they could put a mark. So far we have managed to count those places by counting code points. A new batch name reveals a problem with that shortcut.
+An **extended grapheme cluster** groups one or more code points into an approximation of a single character as perceived by a reader. An editor can use these groups as units of cursor movement and selection. A byte limit, a code point limit and a limit on the number of cursor steps can therefore give different answers for the same text.
 
-Two suppliers send the nursery the same small letter é. In the first file the editor finds U+00E9. In the second it finds U+0065, an ordinary lowercase e, followed by U+0301, a combining acute accent. A **combining mark** can contribute to the appearance of the character that precedes it. With a suitable font the two printouts look identical.
+For example, é has two common Unicode representations. One uses U+00E9. The other uses U+0065, an ordinary lowercase e, followed by U+0301, a combining acute accent. A **combining mark** modifies the appearance of a preceding character. With a suitable font the two sequences look identical.
 
 <Figure
   src="/images/os/characters/accent.webp"
@@ -241,17 +241,17 @@ Two suppliers send the nursery the same small letter é. In the first file the e
   caption={<><strong>Figure 11.6</strong> The accent on the right has its own code point. It still belongs to the same cursor step as the e.</>}
 />
 
-The first file contains `C3 A9`. The second begins with `65` for the e and continues with `CC 81` for the accent. So the first file holds two bytes and one code point. The second holds three bytes and two code points. A worker moving the cursor across the letter expects one step in either case.
+The precomposed é occupies two UTF-8 bytes, `C3 A9`, and one code point. The decomposed sequence occupies three bytes, `65 CC 81`, and two code points. Under the default grapheme rules, each representation forms one cluster. An editor moving one cluster at a time crosses either spelling in a single step.
 
-A common unit for that step is the **extended grapheme cluster**. It groups adjacent code points according to rules designed to approximate what a person experiences as a single character. Both spellings of é form one cluster. An editor can use cluster boundaries for cursor movement and selection. The rules allow tailoring for particular languages and editing tasks. [Unicode Text Segmentation](https://www.unicode.org/reports/tr29/) describes the default boundaries and the limits of that approximation.
+In the decomposed sequence, the boundary between `65` and `CC 81` separates code points. Placing the cursor there would separate the accent from its base letter. The default cluster rules keep them together. Editors can tailor these rules for particular languages and editing tasks. [Unicode Text Segmentation](https://www.unicode.org/reports/tr29/) describes the boundaries and the limits of this approximation.
 
-There is a second decision about the two files. A search for a supplier's name should usually find either spelling. A backup program charged with preserving every original byte must be able to tell them apart. Unicode describes these two spellings as **canonically equivalent**. The standard supplies a procedure called **normalization** that can give equivalent sequences a common representation for comparison.
+Unicode defines these representations of é as **canonically equivalent**. **Normalization** converts equivalent sequences to a common form for comparison. A search program can normalize the query and the stored name so either spelling matches. A backup program that must preserve the original file needs to retain its exact byte sequence.
 
 Two useful choices are NFD, which decomposes characters into canonical parts and puts combining marks in canonical order, and NFC, which also recomposes eligible sequences. Applied to our pair, NFD gives the e followed by the accent in both cases. NFC gives U+00E9 in both cases. An editor can normalize copies to compare them and keep the files as received. Visual resemblance by itself is insufficient grounds for this operation. The Unicode rules specify the equivalences. [Unicode Normalization Forms](https://www.unicode.org/reports/tr15/) gives the precise procedures.
 
-## Looking inside the syllable on the tray
+## Hangul decomposition changes the UTF-8 byte count
 
-The very same issue was present on the second label. Its square syllable block combines an initial consonant, a vowel, and a final consonant. Korean writing arranges these parts together in a single block. We will compare U+BD04 with a spelling that uses three component letters called *jamo*.
+The precomposed syllable U+BD04 can also be represented by three component letters called *jamo*. They represent an initial consonant, a vowel and a final consonant. The two representations have the same default grapheme cluster count. Decomposing this syllable increases its UTF-8 length from three bytes to nine.
 
 The layout of the precomposed Hangul syllables lets us work out the three letters arithmetically. The block of modern syllables begins at U+AC00, decimal 44,032. For each initial there are 21 vowel choices. For each vowel there are 28 endings, counting the choice to have no final consonant. Keeping the initial fixed therefore gives 21 × 28 = 588 syllables. Keeping the initial and vowel fixed gives 28.
 
@@ -274,9 +274,9 @@ Each component falls in the three-byte range. The change from one three-byte val
 
 This is why the conditions on the first measurement mattered. Even these two rows leave out an intermediate possibility. A writer could combine just the initial and vowel as U+BCF4 and keep the final consonant U+11B7 separate. Including the A, the result would take 1 + 3 + 3 = 7 bytes. All three spellings normalize to the same label in NFC. To predict the size exactly, we need the actual sequence of code points the editor will write.
 
-## The bytes between the labels
+## Line endings and file signatures add bytes
 
-The worker now asks the editor to save both original labels in a single batch file, one label per line. We return to the precomposed spelling and UTF-8. Putting the files end to end would give six bytes. A reader would see three consecutive As followed by the syllable. The point where the first label ended would have disappeared.
+A file format can include bytes that delimit records or identify the encoding. For example, storing the two original labels on separate lines requires a rule for line endings. Simply concatenating `41 41` and `41 EB B4 84` produces three consecutive As followed by the syllable, with no indication of where the second label begins.
 
 The batch format solves this by reserving a character as a separator. A **line feed**, or LF, is U+000A and costs one byte, `0A`. Suppose the format requires a line feed at the end of every record, including the last. The reader can now finish one record each time it encounters `0A`.
 
@@ -287,7 +287,7 @@ Record   -----------  -------------------
              first           second
 ```
 
-That rule works particularly well with UTF-8. Every byte inside a multibyte representation has its high bit set. The byte `0A` has its high bit clear. It can never turn up inside the encoding of the syllable or any other multibyte value. The format still needs a policy for a label containing an actual line feed. For these single-line tags the nursery simply disallows one within a name.
+In UTF-8, all bytes of a multibyte sequence have their high bit set. The byte `0A` has its high bit clear. It can therefore appear only as a complete line feed in valid UTF-8. In this example the file format also prohibits line feeds inside a label, so every `0A` denotes a record boundary.
 
 The file now holds eight bytes. An editor configured to put a separator only *between* the records would produce seven. Another convention ends every line with a **carriage return** followed by a line feed, often abbreviated CRLF. Each ending becomes `0D 0A`. Two such endings bring the total to ten.
 
@@ -295,9 +295,9 @@ There is one more possible contribution at the start of the file. Some programs 
 
 A single signature at the start of the eight-byte batch makes eleven bytes. It also moves the start of the second record from offset 3 to offset 6. A program that wrote down the old offsets and then changed the prefix would now find the first A of the second record where it expected the last byte of the syllable. Even an invisible prefix can change the answer to a request for a particular byte.
 
-## A read can end in the middle of a letter
+## Preserving decoder state across file reads
 
-Return to the four-byte file on its own, with no signature or line ending. A program opens it on a Linux system. The program gives the operating system a **buffer**, a region of memory where it can receive bytes, and asks for up to two bytes at a time. Its text decoder will consume the contents of the buffer after each call.
+A file read transfers a specified maximum number of **bytes**. It can stop in the middle of a UTF-8 sequence. A **streaming decoder** retains the information needed to complete that sequence when more bytes arrive. Consider a Linux program reading the four-byte file `41 EB B4 84` into a two-byte **buffer**, a region of memory used to receive the data.
 
 For a regular file, the [Linux read interface](https://man7.org/linux/man-pages/man2/read.2.html) starts at the current file offset and advances it by the number of bytes actually transferred. A successful call may deliver fewer bytes than requested. We will take a run in which the first two requests each deliver two bytes. No other operation moves the offset, and the file stays unchanged.
 
@@ -306,7 +306,7 @@ For a regular file, the [Linux read interface](https://man7.org/linux/man-pages/
   alt="A strip of four bytes is torn between EB and B4, leaving 41 EB on the left and B4 84 on the right."
   width={1942}
   height={809}
-  caption={<><strong>Figure 11.7</strong> The tear falls inside the shaded syllable. The reader needs the unfinished work from the first read to interpret the next two bytes.</>}
+  caption={<><strong>Figure 11.7</strong> The first read ends after EB. Its leading bits specify a three-byte sequence, so the decoder must keep state until it receives B4 and 84 in the second read.</>}
 />
 
 The first call leaves `41 EB` in the buffer and advances the offset from 0 to 2. The decoder can deliver A immediately. It sees the prefix `1110` on the second byte and keeps the low four bits, `1011`. It has accumulated the number 11 so far and expects two continuations. At this point it has every reason to believe the text could be valid.
@@ -315,17 +315,19 @@ The buffer can now be reused. The decoder needs to retain enough information fro
 
 | Input | Offset | Decoder action |
 | --- | --- | --- |
-| `41 EB` | 2 | Emit A and keep 11 |
+| `41 EB` | 2 | Emit A, retain 11 and expect two continuation bytes |
 | `B4 84` | 4 | Finish the syllable |
 | End of file | 4 | Nothing pending |
 
-The middle column gives the file offset after each call. On the second call, `B4` and `84` overwrite the old contents of the buffer. The decoder completes exactly the multiplication we worked through earlier. On the third call the program again asks for two bytes. This time the return count is zero, indicating the end of this regular file. A return count of zero is different from receiving a byte whose value happens to be zero. That byte would occupy space in the buffer and count as one byte transferred.
+The middle column gives the file offset after each call. On the second call, `B4` and `84` overwrite the old contents of the buffer. The decoder still has the partial value 11. The low six bits of `B4` represent 52, so the new partial value is 11 × 64 + 52 = 756. The low six bits of `84` represent 4. The final value is 756 × 64 + 4 = 48,388, or U+BD04. The decoder can now emit the syllable.
 
-Notice what would happen if the program started a fresh decoder for each buffer. The first decoder would be asked to finish after an unfinished start. The second would find a continuation in the very first position. A perfectly valid file would appear to have two problems. A **streaming decoder** carries its unfinished work across calls and gets a separate signal when the stream really ends.
+On the third call the program again asks for two bytes. This time the return count is zero, indicating the end of this regular file. Receiving one byte with value zero would give a return count of one. The decoder would interpret that byte as U+0000.
 
-## Incomplete input and impossible input
+Starting a new decoder for each buffer would cause two errors. The first would report an incomplete sequence ending in `EB`. The second would reject `B4` because a continuation byte cannot begin a sequence. Keeping the decoder state across reads and signaling end of input only when the stream finishes avoids both errors.
 
-There are two ways the last example can go wrong even with a careful reader. First imagine that a copy operation stopped early, leaving the new file with just `41 EB B4`. The first two bytes arrive as before. The next call returns one byte, `B4`. The reader is now waiting for one more continuation. A short read alone leaves that possibility open. When a subsequent positive-size read returns zero and the program finishes this stream, the decoder can report a truncated sequence.
+## Distinguishing a truncated UTF-8 sequence from an invalid byte
+
+An incomplete prefix can still become valid if the remaining bytes arrive. For example, a truncated copy might contain only `41 EB B4`. The first read returns `41 EB`, and the next returns just `B4`. The decoder still needs one continuation byte. A short read alone leaves that possibility open. When a subsequent positive-size read returns zero at the end of this file, the program signals end of input and the decoder can report a truncated sequence.
 
 Now replace the last byte of the original file with A. The reader receives `41 EB B4 41`. The final `41` starts with a zero. It cannot supply the missing six bits because a continuation must start with `10`. Even if a thousand more bytes arrive later, the sequence at this position cannot be completed. A reader can diagnose this error immediately.
 
@@ -335,30 +337,30 @@ The limits also explain why certain starts restrict the very next byte. After `E
 
 A program importing batch identifiers may stop and report an error with the offset of the bad input. A viewer may continue by displaying U+FFFD, the replacement character, for a malformed subsequence. In the example ending in `41`, that last A is a valid start in its own right. A recovering decoder can preserve it. The replacement shows that some information was lost. It gives the viewer no way to infer which continuation the writer originally intended.
 
-## What fits in four bytes
+## Enforcing byte limits without splitting text
 
-The nursery's order system has a fixed four-byte field for a short identifier. The field uses UTF-8 and the full four bytes are available for text. An operator tries to append an A to the second label to distinguish the next tray. In the editor the result takes three cursor steps. In the order system it needs five bytes.
+A four-byte UTF-8 identifier field can store `41 EB B4 84` exactly if all four bytes are available for text. Appending one more A produces `41 EB B4 84 41`. The editor shows three grapheme clusters, but the field needs 1 + 3 + 1 = 5 bytes.
 
 <Figure
   src="/images/os/characters/limit.webp"
   alt="A tag shows a Korean syllable between two capital As. A tray holds 41 EB B4 84 and the last 41 sits outside."
   width={1942}
   height={809}
-  caption={<><strong>Figure 11.8</strong> The syllable uses the last three places in the tray. Keeping the final A would require a fifth byte.</>}
+  caption={<><strong>Figure 11.8</strong> The first A uses one byte and the syllable uses three. A four-byte field is full at that point. Keeping the final A requires a fifth byte.</>}
 />
 
-The order system should report that this identifier is too long. Silently shortening it would turn the new identifier into the old one and send workers to the wrong tray. A separate screen that shows only a preview might reasonably have a different policy. Suppose that screen can show a prefix of the entry and has a strict budget for the bytes of the preview.
+For an identifier, silently discarding the last A would make the new identifier identical to the original. The program should reject the oversized input and report the required size. For a read-only preview, a program may instead show the longest complete prefix that fits.
 
-With a budget of four, the preview can include the first A and all of the syllable. With a budget of three, it can include only the first A. The next complete value would need three bytes with just two places left. Copying the first three bytes would give `41 EB B4`, exactly the truncated file from the previous section. Two unused places are the price of keeping a complete prefix in this case.
+With a four-byte limit the preview can include the first A and the syllable. With a three-byte limit only the first A fits. The next code point requires three bytes, and only two bytes remain available. Copying the first three bytes would give `41 EB B4`, the incomplete sequence from the previous section. A preview that preserves valid UTF-8 must leave those two bytes of capacity unused.
 
-Even a preview that stops at a complete code point can mislead. Consider the decomposed é and a budget of one byte. The first byte `65` is a complete encoding of e. Displaying it alone loses the accent. If the preview promises to preserve complete grapheme clusters, it must leave that entire cluster out. This policy needs the boundary between clusters as well as the boundary between code points.
+A complete code point can still be only part of a grapheme cluster. Consider the decomposed é and a limit of one byte. The first byte `65` is a complete encoding of e. Displaying it alone loses the accent. To preserve complete grapheme clusters the preview must omit the entire cluster. Implementing this policy requires identifying both code point boundaries and grapheme cluster boundaries.
 
-These decisions belong to different parts of the work. The operator chooses a name. The editor groups its parts for selection. The order system specifies an encoding, any normalization it requires, and the maximum length of the resulting byte sequence. The file interface carries those bytes in whatever portions it returns. A useful error message can draw on more than one of these counts. “This label needs 5 bytes. The limit is 4” tells the operator why the new A failed even though the screen still has plenty of room.
+A program enforcing a storage limit must first apply any required normalization, then encode the resulting text and check its byte length. A limit on user-visible characters requires a separate count of grapheme clusters. For the identifier in Figure 11.8 the program can report the actual constraint directly. “This identifier needs 5 bytes. The limit is 4.”
 
-## From a position in a file to a place in memory
+## File offsets and positions in a memory buffer
 
-Follow the first A of the original second label one last time. In the editor it is one selectable letter. Unicode gives it U+0041. UTF-8 gives it `41`. In the file it occupies offset zero. The first read places it at the beginning of a two-byte buffer. The next read puts `B4` in that same place. The file still begins with A.
+A **file offset** identifies a position in the file. A **buffer index** identifies a position in memory relative to the start of the buffer. The same buffer index can receive data from different file offsets on successive calls. In the four-byte example, the first read copies `41` from file offset 0 to buffer index 0. The next read copies `B4` from file offset 2 to buffer index 0. The file still begins with `41`.
 
-There are two independent locations in that last observation. The file offset tells us where a byte came from in the file. The buffer position tells us where the program can find a copy right now. The program reused the destination while it moved forward through the source. Even when two places contain the same value, changing one can leave the other untouched.
+The operating system advances the file offset by the byte count returned from each read. The program decides where to store those bytes and when it can reuse the buffer. The text decoder keeps the partial Unicode value separately, so overwriting the buffer does not discard the information needed to finish the syllable.
 
 In Lesson 12 we will keep the values deliberately simple. Two places in memory, numbered 20 and 21, both contain 7. A single operation changes one of them to 8. Following that small change will give us a precise meaning for a memory **address**, and a way to describe where the bytes of a buffer live.

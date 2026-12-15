@@ -3,22 +3,22 @@ title: "Editing and Saving a Document"
 slug: editing-and-saving
 lessonNumber: 2
 date: 2026-12-15
-summary: "Follow two words through an editor, a save dialog, and a fresh read of the file. Learn why the same text on the screen can lead to two different results when you open the file again."
+summary: "Editing changes the working copy in memory. Saving writes a version to a file. Learn what a fresh read returns after you save, discard changes or edit the same file in two windows."
 ---
 
-At the end of Lesson 1, you opened a file containing `COT`, selected the middle letter, and typed A. The editor now shows `CAT`. If you select all three letters and copy them into a message, the message will say `CAT`. If you attach the original file to that same message, the person who opens the attachment can still read `COT`.
+In a text editor with manual saving, typing changes the **working copy**, the text the editor holds in memory. **Saving** writes a version of that text to a file through the operating system. Until you save, another program reading the file can still get the earlier text.
 
 <Figure
   src="/images/os/saving/two-sources.webp"
   alt="An Editor window contains CAT. A window showing the file beside it contains COT."
   width={2172}
   height={724}
-  caption={<><strong>Figure 2.1</strong> Trace the middle letter. Copying the selection takes A from the editor. Attaching the saved file sends O.</>}
+  caption={<><strong>Figure 2.1</strong> After you replace O with A in the editor, the working copy reads CAT. The file still contains COT.</>}
 />
 
-The two ways of sending the word start in different places. Copying a selection asks the editor for the text you selected. Attaching a file from a folder asks the mail program to read the file you chose. Even on one computer, at one desk, those requests can reach different versions of a word.
+In Lesson 1 we opened a file containing `COT`, selected `O` and typed `A`. Copy all three characters from the editor and paste them into an email. The message says `CAT` because the editor supplied the selection from its working copy. Attach the file from its folder before saving and the mail program reads `COT` from the file.
 
-This lesson follows the two versions from the moment they agree, through the edit that separates them, to the decision that determines what another reader will find.
+To predict what the recipient gets, identify the file the mail program reads and check which saves finished before that read. A later save cannot change the bytes in an attachment the mail program has already copied.
 
 ## The working copy and the file
 
@@ -36,13 +36,13 @@ Computer scientists use the word **state** for the information we need to descri
 
 We will use an imaginary editor with particularly simple rules. It saves when you ask it to, keeps no separate recovery copy, and forgets the working copy when the document closes. Opening a closed document reads the file afresh. For now, nobody else changes that file. Assume the computer stays on and each operation finishes successfully until we look at failures explicitly.
 
-These rules let us leave the caret and the appearance of the window out of most of our account. We can explain a surprising amount by keeping track of two short stretches of text.
+For each operation, track the working text and the current contents of the file. When a command changes the save destination, also record which file the next Save will update.
 
-## Opening a file gives the editor a starting point
+## How the editor reads a file into a working copy
 
-Start with a file called `note.txt` in the Documents folder. It contains the single word `spring`. There are six letters, all lowercase, with no space or line break at the end. The file was saved yesterday. Today the editor has just started and knows nothing about those six letters.
+The Documents folder contains `note.txt`. Its entire contents are the six lowercase letters `spring`, with no trailing space or newline.
 
-When you select the file and choose Open, the editor needs help from the operating system. It knows where you told it to look. The operating system knows how to find the information associated with that location and make it available to a program. We can follow the work in three steps.
+When you choose Open, the editor uses operating system services to access the file. The editor interprets the data it receives as text.
 
 1. **Find the file.** The editor asks the operating system to open `note.txt` in Documents for reading. The folder matters. A second file called `note.txt` in Downloads could contain a shopping list.
 2. **Read the contents.** The editor asks for the information in the file. To **read** means to obtain information from a source. The operating system can supply the contents and leave the file available for another program to read as well.
@@ -52,11 +52,11 @@ We will study bytes and the conventions for representing written language in wee
 
 The editor now has enough information to answer a request like “select the last three letters.” It can count back from the end of its own text and select `ing`. The operating system needed to locate the file, yet it could do that job without knowing that `spring` is a word or that its last three letters form a familiar ending in English.
 
-There is a subtle consequence of the order of these steps. At the instant the editor finishes opening the file, two things are true. The working copy contains `spring`, and a fresh read of the file would also give `spring`. Their agreement has a cause. The editor just took one as the starting value for the other. For them to keep agreeing after a change, something would have to carry the change across.
+Immediately after opening, both the working copy and a fresh read of the file give `spring`. From this point the editor can change its own text without asking the operating system to write anything to `note.txt`.
 
-## Five keystrokes after spring
+## How typing changes the working copy and the unsaved indicator
 
-Put the caret immediately after the g. Type a space, then r, a, i, and n. The editor displays `spring rain`. Figure 2.2 gives us a view we rarely get at a desk. We can inspect the text being edited and the contents of the file at the same moment.
+Put the caret after the `g`. Type a space and then `rain`. The working copy grows from six characters to eleven. A second program opening `note.txt` still reads the original six.
 
 <Figure
   src="/images/os/saving/working-copy.webp"
@@ -66,7 +66,7 @@ Put the caret immediately after the g. Type a space, then r, a, i, and n. The ed
   caption={<><strong>Figure 2.2</strong> Both labels say note.txt. The five new characters, including the space before rain, are still in the editor alone.</>}
 />
 
-The space deserves a step of its own. Just after you press the space bar, six letters are still visible. The caret has moved to leave room for a seventh character, the space. If you were to type the r immediately after the g without this step, the result would begin `springr`. An empty-looking gap in the drawing can carry information in the text.
+Pressing the space bar inserts a seventh character and advances the caret. You can check this by pressing Backspace immediately. It removes the space and returns the caret to the position after `g`. The table assumes you keep the space.
 
 Here is a record of the edit. The middle column counts every character in the working copy, including the space. The last column gives the text an independent reader would obtain from the file at each point.
 
@@ -79,7 +79,7 @@ Here is a record of the edit. The middle column counts every character in the wo
 | Type i | 10 | `spring` |
 | Type n | 11 | `spring` |
 
-We can account for the entire right column with one rule. Our editor applies each typing action to its working copy. None of these actions instructs it to change the file. The computer could be very fast or very slow, and a long pause after the n would leave the same two values.
+Every keystroke in the table updates the working copy. The file column stays at `spring` because this editor waits for a Save command before writing. Waiting longer after the last keystroke leaves both versions unchanged.
 
 An editor often puts a small mark near the document name when there are **unsaved changes**. Our editor shows the mark whenever the current text differs from the text it last opened or successfully saved. Think of that earlier text as a reference point. At the moment it is `spring`.
 
@@ -87,13 +87,13 @@ Character counts alone would make a poor test for displaying the mark. Replacing
 
 Real editors can use a record of editing actions to keep track of changes. They may recognize a return to an earlier version through the Undo command more readily than a return achieved by retyping the same letters. The exact meaning of a mark belongs to the program that draws it. In particular, it helps to know which earlier version the editor is using as its reference point.
 
-## What a successful save changes
+## Saving a complete document and handling write failures
 
-Return to `spring rain` in the editor and `spring` in the file. You choose Save. The eleven characters on the page sit perfectly still. Underneath that quiet moment, the editor and the operating system have work to do.
+In this editor, a successful Save means a fresh read of the destination file will return the text you chose to save, assuming nobody else changes it. Saving `spring rain` changes `note.txt` from six characters to eleven. The editor already shows those eleven characters, so the text on screen stays the same.
 
 The editor first needs a **destination**, the place where it intends to put the result. Opening the file gave it both the text and a location to remember. For an ordinary Save, our editor uses that location again. It prepares the information that will represent the whole current document, including the space. It then asks the operating system to put that information in the file.
 
-To **write** means to supply information to be recorded at a destination. Writes can serve many purposes. One program might add a new line at the end of a daily log. Another might replace a single value at a known position. The editor wants a particular result from its writes. A reader opening `note.txt` after a successful save should get precisely the text that was in the working copy when we chose Save.
+A **write** supplies data for the operating system to record at a given position. A single write can append a line or change part of a file. Saving a document may require several writes and a separate operation to set the file’s length.
 
 The word *precisely* matters when a document gets shorter. Suppose yesterday’s file contained `spring rain` and today you shorten it to `sun`. A program that simply wrote three letters over the first three positions and left everything else alone would produce `suning rain`. The old letters i, n, and g would still be there, followed by a space and the word rain. The editor needs to arrange for the saved text to end immediately after the n in `sun`. It can set the file to the desired length or prepare a replacement containing just the three new letters.
 
@@ -107,42 +107,42 @@ One way to reduce this risk is to write the entire new version to a temporary fi
 
 So the result of a failed save depends on how far the work got and how the editor arranged its writes. From here through the next few examples, every save succeeds.
 
-## Three ways out of the same dialog
+## What Save, Discard and Cancel do when you close a document
 
-Go back to the moment just before the save. The working copy says `spring rain`, the file contains `spring`, and you ask to close the document. Our editor sees the unsaved change and pauses. It has enough information to describe the difference. Only you know whether the extra word was a trial or the beginning of a poem you want to keep.
+Closing ends the editing session. With unsaved changes, our editor first asks whether it should write the working copy to the file. Suppose the working copy is `spring rain` and the file still contains `spring`.
 
 <Figure
   src="/images/os/saving/close-dialog.webp"
   alt="A dialog for note.txt offers Save, Discard and Cancel. The pointer is below the buttons."
   width={2172}
   height={724}
-  caption={<><strong>Figure 2.3</strong> Cancel leaves the document open. The other two choices can both close the window, with different consequences for the next reader.</>}
+  caption={<><strong>Figure 2.3</strong> Save and Discard both close the document if they succeed. Only Save updates the file. Cancel keeps the working copy open.</>}
 />
 
-A **dialog** is a small window that asks for a decision or some information. In Figure 2.3, the decision concerns two actions that often happen so close together that they feel like one. The editor can update the file. It can also finish the editing session and let go of the working copy.
+A **dialog** is a small window that requests a decision or information. Each choice here determines two outcomes. Does the file change? Does the working copy stay open?
 
-**Save** carries out both actions in order. First the editor saves the eleven characters. After that succeeds, it closes the document. During the brief interval between those actions, the full phrase is available in both places. By the time the window is gone, a new reader can get the phrase from the file.
+**Save** writes `spring rain` to the file. The editor closes the document only after the save succeeds. The next reader gets all eleven characters.
 
-**Discard** closes the document and lets go of the working copy. The last operation that put text into the file was yesterday’s save of `spring`. Discard has no writing to do. This explains how the earlier word can be waiting for you even though the editor has forgotten everything you typed today.
+**Discard** closes the document and releases the working copy without writing to the file. The next reader gets `spring`.
 
-**Cancel** withdraws the request to close. Both versions remain available. You can still move the caret after `rain`, select the second word, or copy the whole phrase into a different document. You can even choose Save a moment later and keep the window open.
+**Cancel** stops the close request. The editor still holds `spring rain`, the file still contains `spring`, and you can continue editing.
 
 Cancel can be confusing because there are several things you might want to take back. Suppose you just typed `rain` and immediately tried to close the document. The most recent request is now the request to close. Cancel applies to that request. To take back the typing, you would return to the page and use an editing command such as **Undo**, which reverses a previous editing action. An editor might treat a whole run of typing as one action for this purpose.
 
 Now consider the order when saving fails. If the editor threw the working copy away as soon as you clicked Save, a refusal to write could leave you without the five new characters. Keeping the document open until a successful save gives you a way to respond to the failure. The order of two small operations determines whether you still have that choice.
 
-## What a fresh read can tell us
+## Reopening reads the last version saved to the file
 
-Imagine two afternoons beginning with the same saved word. On both afternoons you open `note.txt`, type the space and `rain`, and reach the dialog in Figure 2.3. Up to this point, even a perfect recording of your actions would be identical on the two days.
+A **fresh read** gets data from the file at the time of the read. Our editor makes a new working copy from that data each time you reopen a closed document.
 
-On the first afternoon you choose Discard. On the second you choose Save. Each time the window closes. Later you start the editor again, go to the same Documents folder, and open the same name. Figure 2.4 places the two possible outcomes side by side.
+Compare two runs starting with the same unsaved edit. In the close dialog, choose Discard in one run and Save in the other. Reopen `note.txt` from Documents in each run.
 
 <Figure
   src="/images/os/saving/fresh-open.webp"
   alt="Two newly opened windows titled note.txt show spring on the left and spring rain on the right."
   width={2172}
   height={724}
-  caption={<><strong>Figure 2.4</strong> Two possible endings to the same edit. The left reader opens the file after Discard. The right reader opens it after a successful Save.</>}
+  caption={<><strong>Figure 2.4</strong> After Discard the editor reads spring from the file. After Save it reads spring rain.</>}
 />
 
 On the left, the new working copy has six characters. On the right, it has eleven. We can explain both results by tracing back from the last action. Each new window got its text by reading the file. The last successful save on the left recorded `spring`. The last successful save on the right recorded `spring rain`. The editor uses exactly the same opening procedure in each case.
@@ -156,7 +156,7 @@ There is a second way to reach the right-hand picture. Begin again with yesterda
 3. Ask to close and choose Discard. The editor lets go of the shorter working copy.
 4. Open the file again. The phrase `spring rain` returns.
 
-Discard just made a word *appear* on reopening. In the left-hand example it seemed to make a word disappear. The command did exactly the same work both times. It left the saved version alone and ended the editing session. We can now predict the result even when the editor has been open for hours and hundreds of changes have come and gone. Under our rules, find the most recent successful save to that file and read the text it recorded.
+Discard left the file unchanged in both examples. In the first, it discarded an addition. In the second, it discarded a deletion. To predict what reappears, find the last successful save to that file and read the text recorded then.
 
 ## Save As gives the next save a destination
 
@@ -167,7 +167,7 @@ So far, we have been able to say *the file* because there was only one possible 
   alt="Two pages labeled note.txt and copy.txt contain spring and spring rain, respectively."
   width={2172}
   height={724}
-  caption={<><strong>Figure 2.5</strong> Save As gave the longer phrase a new destination. Opening the old name still brings back the shorter word.</>}
+  caption={<><strong>Figure 2.5</strong> Save As writes spring rain to copy.txt. The original note.txt still contains spring.</>}
 />
 
 The two names in Figure 2.5 now give you two ways to start an editing session. Opening `note.txt` supplies the original six letters. Opening `copy.txt` supplies the eleven characters you were looking at when you chose Save As. The editor took the contents of the new file from its working copy. A request to duplicate the saved file in the folder at that same moment would have given you a second file containing just `spring`.
@@ -178,7 +178,7 @@ Consider a variation in which the editor also offers **Save a Copy**. Suppose th
 
 These are rules for our imagined commands. When learning a particular editor, it helps to check which document remains open after making a copy. Two editors can leave exactly the same pair of files in a folder and have different instructions ready for the next Save. The destination the editor remembers is part of its state, just as the position of the caret is.
 
-## Two editors start with the same word
+## How saving from a second editor can overwrite an earlier update
 
 We can now relax the assumption that only one program works on the file. Imagine two independent editors, each with its own working copy. Both read `note.txt` while it contains `spring`. In one you add `rain` and in the other you add `wind`, with a space before each new word.
 
@@ -207,13 +207,13 @@ This is an example of a **lost update**. The left editor succeeded in saving a c
 
 Look back at the left window after the last save. It still shows `spring rain`, with no mark for unsaved changes. You have made no edits there since saving. Its own reference point still says `spring rain`. Its knowledge about the file is now out of date. Closing that window might throw away the only remaining copy of the phrase.
 
-An editor could look for a change to the file before saving and offer to show the two versions. In this example, presenting the choice to a person makes sense. Perhaps the poet wants `spring wind and rain`. Perhaps wind was intended as a replacement for rain. Knowing exactly which characters changed in each window would still leave the intended wording open.
+An editor can compare the file with the version it originally read and show a conflict before saving. The writer can then choose one version or merge the changes into `spring wind and rain`.
 
 There is also a limit to checking once. The file could change in the time between a check and the write that follows it. A stronger design would need a way to keep another writer from slipping in during that interval, or a way to make the update conditional on the version still being current. In week 12 we will study how programs coordinate work when the order of events matters this much.
 
-## Two ways an editor can bring your words back
+## Automatic saving and session recovery
 
-A real editor may greet you in the morning with yesterday’s open windows, complete with the sentence you left halfway through. There are at least two ways that unfinished sentence could have reached this morning’s screen. We can distinguish them by following where the words were kept.
+Automatic saving updates the document file. Session recovery can restore the working copy from a separate backup. Both can show you yesterday’s text when you restart the editor. They differ in what another program can read from `note.txt`.
 
 With **automatic saving**, the editor can update the document file on your behalf. Imagine a rule that saves after a short pause in typing. You type `spring rain`, stop to think, and the pause lasts long enough for the save to finish. A separate program reading `note.txt` can now get the full phrase. Even if you leave the document open all day, the contents available to other readers may change many times.
 
@@ -223,13 +223,13 @@ One program can provide both features. The [Visual Studio Code editing guide](ht
 
 This gives particular force to the phrase *a fresh read* in Figure 2.4. Returning to a tab that was already open can show you an existing working copy. Starting an editor again can show you a restored one. For evidence about what a recipient would find in an attachment, the relevant observation is what an independent reader gets from the file selected for sending.
 
-## Reading it back while the computer is running
+## File caching and durability after a power loss
 
-Return to our simple editor, with automatic saving and recovery turned off. You save `spring rain`, close the document, and open the file again. All eleven characters are there. We have established that a fresh reader on the running computer could obtain the saved text. There is one important limit on what we can conclude from that result.
+A fresh read verifies which data the operating system can return now. To determine whether `spring rain` would survive a sudden power loss, we also need to know whether the data has reached storage that retains it without power.
 
-Recall the distinction between main memory and storage in Lesson 1. Ordinary main memory needs power to retain its contents. A solid-state drive can keep information while the computer is switched off. It is tempting to place every working copy in the first category and every saved file entirely in the second. That picture leaves out the memory used by the operating system itself.
+The editor uses main memory for its working copy. The operating system may use another part of main memory to hold file data. Both depend on power, even when the file belongs to an SSD.
 
-An operating system can keep recently used file contents in main memory. This use of memory is called a **cache**. Suppose several programs read the same page of a book. Keeping the page in memory can save repeated trips to the drive. The operating system can also accept changed data into memory and arrange to send it to the drive later. A reader asking for the latest version in the meantime can receive the updated data from memory.
+A **cache** holds data for reuse. If two programs read `note.txt`, the operating system may satisfy the second read from its file cache in memory. It can also accept an update into the cache, make it available to readers and send it to the drive later.
 
 The distinction matters even after the editor exits. The editor can release its own working copy and finish running while the operating system continues to manage the updated file contents. A second program can then start, read the file, and display `spring rain`. Both programs have done their work correctly in this example. The new information might still be waiting to reach storage that can retain it through a power failure.
 
@@ -237,8 +237,8 @@ The distinction matters even after the editor exits. The editor can release its 
 
 Linux gives programmers separate operations that make this distinction visible. Its [manual for write](https://man7.org/linux/man-pages/man2/write.2.html) explains that a successful write can return before the data reaches the drive. The [manual for fsync](https://man7.org/linux/man-pages/man2/fsync.2.html) describes an operation that asks the system to send changed file data and associated information to storage and wait for the device to report completion. It also points out a further detail for a newly created file. Ensuring that the folder records the new name can require a separate step.
 
-We will return to the full sequence in week 17. For now, our imaginary editor promises that a successful save makes the text available to an ordinary fresh reader. We have left its handling of sudden power loss unspecified. Knowing that the page came back after closing the window gives us too little information to predict what would come back after an outage.
+Reopening a document can establish that a new reader sees the saved version. It cannot establish that the version will survive a power failure. [Lesson 7](/os/a-document-from-key-to-disk/) examines the steps a Linux editor can take to make both the new data and the file name durable.
 
-Think again of the message that said `CAT` and carried an attachment saying `COT`. To explain it, we followed the selection back to the working copy and the attachment back to the named file. To make the two agree, we could save the edit to the original file before the mail program reads it. Saving it under a different name would also work if we chose that new file for the attachment. In both cases, the contents, the destination, and the order of events explain every letter the recipient sees.
+To make the email and its attachment agree, save `CAT` to the intended file before attaching it. If you use Save As, attach the new file. The contents depend on which version you saved, the destination you chose and when the mail program read it.
 
-In **Lesson 3**, we will follow a photograph called `lake.jpg` as we copy it from one kind of storage to another. The program opening the photograph can ask for its contents by name on either device. We will see what the operating system has to take care of to make that possible.
+[Lesson 3](/os/files-and-devices/) explains how a program copies a photograph called `lake.jpg` between two different storage devices. We will trace how the system uses a file name to locate its bytes and how the program checks how many bytes it copied.

@@ -3,30 +3,28 @@ title: "Binary Place Value"
 slug: binary-place-value
 lessonNumber: 9
 date: 2026-12-15
-summary: "Five checkers can have a count of 5 or 101. Follow the checkers into groups of two and four, watch a counter carry from 011 to 100, and use the same places to follow a reader through a file."
+summary: "Read and write unsigned binary numbers, calculate the largest value that fits in a field and trace how a file offset advances with each read."
 ---
 
-Five checkers lie on the table. Two people count them, each writes the result on a card, and they leave the cards beside the checkers. One card says `5`. The other says `101`. Both people counted correctly.
+**Binary** is a way to write numbers using the digits `0` and `1`. For whole numbers, start at the right with a weight of 1 and double the weight at each step to the left. Add the weights of the positions containing `1`. In binary `101`, those positions contribute 4 and 1, so the value is 5.
 
 <Figure
   src="/images/os/binary/five-checkers.webp"
   alt="Five checkers on a tabletop beside cards marked 5 and 101."
   width={1942}
   height={809}
-  caption={<><strong>Figure 9.1</strong> Count the checkers once. The cards give two ways to record the same count, provided we know the rule for reading each card.</>}
+  caption={<><strong>Figure 9.1</strong> Five checkers give the same count in two forms, decimal 5 and binary 101.</>}
 />
 
-The first person wrote the count in **decimal**, the way we usually write numbers. The second wrote it in **binary**, a way of writing numbers with just the two digits `0` and `1`. We can read the second card aloud as “one zero one” until we know how much each of those ones is worth.
+The **base** determines which digits are available and how the weights grow. Decimal uses ten digits, `0` through `9`, and multiplies the weight by ten at each step. Binary uses two digits and multiplies by two.
 
-In [Lesson 8](/os/physical-states-and-bits/) we could have copied the second card onto three lamps. Switch on the first and the last, leave the middle one off, and someone across the room can copy the pattern back onto paper. That gets the whole message safely across the room. Our reader still needs to know how to get five checkers out of two lit lamps.
+In [Lesson 8](/os/physical-states-and-bits/) three independent bits gave us eight patterns. Interpreting them as **unsigned integers** gives each pattern a distinct value from 0 through 7. We will derive that range and use the same rules to interpret file permissions, byte counts and positions within a file.
 
-There is a clue in the way we already use the digit `1` in decimal. We can use a single copy of it to describe a large collection, provided we give it the right neighbors.
+## Decimal place value and the role of zero
 
-## The two ones in a hundred and one
+The **place value** of a digit is its contribution to the total. Multiply the digit by the weight of its position. In decimal `101`, the weights from left to right are 100, 10 and 1.
 
-Picture a supply of small cubes. A row of ten cubes makes a rod. Ten rods side by side make a flat square you can pick up in one hand. Each flat square contains a hundred cubes. You could give someone a hundred and one cubes by handing over just two pieces, a flat square and a loose cube.
-
-Now set out a tray with three compartments. Put the flats on the left, the rods in the middle and the loose cubes on the right. Write down how many pieces of each kind you see, keeping the compartments in order.
+The calculation is 1 × 100 + 0 × 10 + 1 × 1 = 101. The figure represents the hundreds digit by a group of 100 cubes and the units digit by a single cube.
 
 <Figure
   src="/images/os/binary/decimal-tray.webp"
@@ -36,64 +34,53 @@ Now set out a tray with three compartments. Put the flats on the left, the rods 
   caption={<><strong>Figure 9.2</strong> The empty middle place keeps the two ones apart. The left one counts a whole group of a hundred.</>}
 />
 
-The decimal record is `101`. The first `1` counts flats, so it accounts for a hundred cubes. The other `1` counts loose cubes, so it accounts for one. The `0` in the middle records that there are no separate rods. We could point to ten rods inside the flat. We have already counted all of those cubes once.
+Removing the middle zero changes `101` to `11`. The first `1` now contributes 10 because it is one position to the left of the units digit. Removing the zero reduced the value by 90 even though that zero contributed nothing directly.
 
-The amount that a single piece in a compartment stands for is the **place value** of that position. The rightmost place is worth one cube per piece. The next place to the left is worth ten per piece. Another step to the left brings us to a hundred per piece. In a decimal whole number, each step to the left multiplies the place value by ten.
+## Why binary weights double
 
-Imagine a child writing a label for our tray. They describe the flat, see nothing to report in the middle and go straight on to describe the loose cube. Their label reads `11`. Someone arriving with an empty tray and a box of cubes starts at the right end of that label. One loose cube goes in. The next digit calls for one rod. The new tray contains eleven cubes. Ninety cubes have disappeared from the account, all because the label skipped an empty compartment.
+When adding one to decimal 19, the units digit would need to represent ten. The largest available digit is 9, so write 0 in the units place and add one to the tens digit. The result is 20. Moving one unit into the next higher position this way is called a **carry**.
 
-The right end gives us a dependable starting point even when the label has no boxes drawn around the digits. Count places from there and the zero does an important job. It puts the first `1` two steps away from the ones place. Moving it back by just one of those steps would exchange a hundred for a ten.
-
-## A card with only two sides
-
-At the end of a busy day someone hands us nineteen loose cubes. We make a rod and leave nine cubes loose. There is room to describe the nine with a single decimal digit. One more cube arrives. We have run out of single digits for the loose cubes, and we have just enough of them to make another rod. The record changes from `19` to `20`.
-
-Two choices made this work. We let each place use ten different digits, from `0` through `9`. We also agreed to trade ten pieces of one kind for a single piece of the next kind. Those choices fit together. The first quantity too large to record in one place is exactly the quantity we need for an exchange.
-
-Now imagine the person keeping the record has a set of little cards. On each card one side reads `0` and the other side reads `1`. There is one card per compartment. With an empty tray the card on the right shows zero. The first cube arrives and we turn the card over. A second cube arrives. We have already used every label available for that compartment.
+In binary the largest digit is `1`. Adding one to `1` produces a carry immediately. Write `0` in the units place and `1` in the next place. The resulting `10` must represent two, so the second position has weight 2.
 
 <Figure
   src="/images/os/binary/group-of-two.webp"
   alt="Two loose cubes beside a matching pair wrapped together with a band marked 2."
   width={1942}
   height={809}
-  caption={<><strong>Figure 9.3</strong> The band makes one countable pair. A place for pairs lets us record two with a single mark there and zero loose cubes.</>}
+  caption={<><strong>Figure 9.3</strong> Two units contribute the same amount as one unit in the next position. Binary 10 represents decimal 2.</>}
 />
 
-We can make the exchange earlier. Fasten the two cubes together and move the pair one compartment to the left. Turn the card on the right back to zero. The next card now shows one. The binary record `10` means one pair and no loose cubes. The two cubes are still there.
+The same rule applies at every position. Two contributions of 2 combine into one contribution of 4. Two of 4 combine into one of 8. The weights from right to left are therefore 1, 2, 4, 8, 16 and so on.
 
-A third cube gives us one pair and one loose cube, written `11` in binary. The fourth supplies a partner for the loose cube. We make a new pair, only to discover that the pairs compartment has the same restriction as the first one. Two pairs make a group of four. Move that group one compartment further left and the record is `100`.
+Number the positions from zero at the right. Position *k* has weight 2ᵏ because reaching it takes *k* doublings from 1. The first three weights are 2⁰ = 1, 2¹ = 2 and 2² = 4.
 
-The number of different digits available at each place is called the **base**. Decimal uses base ten. Binary uses base two. We have changed the size of the exchange at every step. Two ones make a two, two twos make a four, two fours make an eight. Even if we had a thousand cubes to count, we could keep the same two labels on every card by allowing enough compartments.
+## Evaluating binary 101
 
-## Five checkers in three places
-
-Bring back the checkers. They are loose enough that we can see every piece even after we divide them into groups. Set four together on the left of a tray and leave the last checker on the right. The tray has a place for a pair between them.
+Align the digits of `101` with weights 4, 2 and 1. Multiply each digit by its weight and add the products. The result is 1 × 4 + 0 × 2 + 1 × 1 = 5. The zero keeps the leftmost `1` in the fours place.
 
 <Figure
   src="/images/os/binary/binary-tray.webp"
   alt="A tray with four checkers in the 4 compartment, none under 2 and one under 1."
   width={1942}
   height={809}
-  caption={<><strong>Figure 9.4</strong> Read the compartments from left to right. Write 1 for a full group and 0 for an empty place. The empty place tells us that there is no separate pair to add to the four.</>}
+  caption={<><strong>Figure 9.4</strong> Grouping the five checkers as four plus one gives 1 in the fours place, 0 in the twos place and 1 in the units place.</>}
 />
 
-Imagine setting a little card above each compartment and writing the three digits, from left to right. The `1` above the fours place reports one group of four. The `0` above the twos place reports no separate pair. The `1` above the ones place reports one loose checker. Together they account for four plus zero plus one, or five checkers. We have recovered the second person's count.
-
-The numbers printed on the tray and the numbers written on the cards have different jobs. The tray tells us the size of a group. A card tells us how many of that size to take. A `0` in a place worth two makes a contribution of zero. The place keeps its value of two, ready for the next count.
+The same digits can give different values when the base changes. In the two rows below, the rightmost digit contributes one in both cases. The leftmost digit contributes the square of the base.
 
 | Record | Left | Middle | Right | Decimal total |
 | --- | --- | --- | --- | --- |
 | Decimal `101` | One hundred | No tens | One unit | 101 |
 | Binary `101` | One four | No twos | One unit | 5 |
 
-Both records use precisely the same three marks. Someone who finds a loose slip of paper marked `101` can check the handwriting as carefully as they like and still have no way to choose between the two rows. The choice has to come from something else, perhaps a heading at the top of a page or an agreement about how the person sending the slip keeps records.
+We will give totals in decimal and mark binary patterns in context. In source code, the [C++ rules for integer literals](https://eel.is/c++draft/lex.icon) let you mark binary digits with the prefix `0b`. The expressions `0b101` and `5` specify the same number. The prefix tells the compiler which base to use and contributes no bits to the value.
 
-In this lesson the ordinary numbers in the prose are decimal. When we use binary, the surrounding words or a table heading will tell us. People writing computer programs sometimes attach the heading to the number itself. In the [C++ rules for writing whole numbers](https://eel.is/c++draft/lex.icon), the prefix `0b` announces that the following digits are binary. Someone writing `0b101` and someone writing `5` in that language have specified the same value. The b helps the reader choose the tray. It takes up no place in the count.
+## How much a single bit changes the value
 
-## Two lit lamps can mark several different counts
+Changing a bit from `1` to `0` subtracts its weight. Changing it from `0` to `1` adds its weight. Start with `101`, which has value 5, and change one bit at a time.
 
-Slide the group of four off the tray and put a pair into the middle. Leave the loose checker exactly where it was. We have removed four checkers and brought back two. The total has fallen by two.
+1. Clear just the fours bit to get `001`. The new value is 5 − 4 = 1.
+2. Set just the twos bit to get `011`. The new value is 1 + 2 = 3.
 
 <Figure
   src="/images/os/binary/switch-weights.webp"
@@ -103,82 +90,72 @@ Slide the group of four off the tray and put a pair into the middle. Leave the l
   caption={<><strong>Figure 9.5</strong> Both rows have two switches up. Moving one raised switch from the fours place to the twos place reduces the value by two.</>}
 />
 
-The old record was binary `101` and the new one is binary `011`. If the three cards were lamps, we would see two lit lamps before the exchange and two after. Counting the lights would give the same answer both times. Reading their positions gives five on the first occasion and three on the second.
+The three patterns with two ones are `011`, `101` and `110`. Their values are 3, 5 and 6. Counting the ones alone loses the information about which weights to add.
 
-There is a third arrangement with two lights. Light the two on the left to get `110`. A four and a two together make six. We can make three different counts, three, five and six, while drawing the same number of marks on paper or lighting the same number of lamps.
+A **field** is a part of a record set aside for a particular item of information. A field that holds three bits has a width of three bits.
 
-A small mistake in a copy of the record can also have very different costs depending on where it falls. Suppose the original is `101` and one lamp has failed, so a lit place looks dark. Losing the light at the right leaves `100`, a count of four. Losing the light at the left leaves `001`, a count of one. The same kind of fault has cost us either one checker or four.
+The **least significant bit** (LSB) is the rightmost bit, with weight 1. The **most significant bit** (MSB) is the leftmost bit of the field. In a three-bit unsigned value it has weight 4, even when its current value is `0`. Starting from `101`, clearing the LSB gives `100` (4) and clearing the MSB instead gives `001` (1).
 
-This gives us useful names for the ends of a number. The **least significant bit** in our whole number is the one in the ones place. Of all the changes we could make by turning a single bit over, changing this bit makes the smallest difference to the value. The **most significant bit** of a three-bit count is the one at the other end, in the fours place. Its influence on the count is greatest even on an afternoon when it happens to be zero.
+## Decoding Linux file permissions
 
-We have been able to put a price on each copying error because we know we are recording a number. Last lesson the lamps belonged to individual documents. If the first lamp went dark by mistake, we might lose the warning that a letter to a friend needed saving. There is no reason that loss should be worth exactly four times the loss of some other warning.
-
-## Three permissions in a single row
-
-A real operating system can put both readings of a row of lights to work. Imagine a small program on a Linux computer in a classroom. The instructor owns the file. The file also has an assigned group, the people who help look after it. For anyone who is neither the owner nor a member of that group, there is a set of three ordinary permission bits labeled “others.”
+Linux stores separate permission bits for the owner, the group and others. We will examine the three lowest permission bits of a regular file. These describe permissions for others.
 
 For this regular file, take the bits in the order read, write, execute. The first records permission to read the contents. The second records permission to change them. The third records permission to run the file as a program. The [Linux manual for file mode bits](https://man7.org/linux/man-pages/man2/chmod.2.html) gives these three bits for others the values four, two and one. They occupy just one part of a larger record.
 
-Suppose the row is `101`. Looking at the individual bits, we see the read and execute permissions set, with write clear. Looking at those same three bits as a small binary number, we get five. An interface with three checkboxes and a report that prints the number five can describe precisely the same selection.
+For `101`, read and execute are set and write is clear. Adding 4 and 1 gives 5. Going in reverse, decompose 5 as 4 + 1 to recover exactly which permissions are set.
 
-Now imagine the instructor changes the row to `011`. The number in the report falls from five to three. One box has gone from checked to clear and one from clear to checked. The new selection includes the write bit. Saying “three is less than five” tells us very little about whether the instructor meant to allow changes to the program.
+Changing the value to 3 gives `011`. Read is now clear and write is set. Execute remains set. A smaller number can grant a permission that the larger number lacked.
 
-There is an especially good reason to keep the positions straight here. If somebody reported only “two permissions are set,” the instructor could never reconstruct which pair. The number five preserves that detail. Four has to be present because the other two places together can account for only three. One is still needed to reach five. That forces the rightmost bit to be set and the middle bit to be clear.
+To check a particular permission, examine its bit. The operating system's final decision also depends on which permission class applies and on other checks, such as the path permissions in [Lesson 5](/os/working-in-isolation/).
 
-An actual decision to allow a particular request can involve other checks, including the ones on the path to the file that we met in [Lesson 5](/os/working-in-isolation/). Our three boxes describe one part of the file's permissions. They show how a number can carry enough information to recover several separate answers, even when comparing the sizes of two numbers would be a poor guide to what the answers mean.
+## Adding one to 011 produces two carries
 
-## Watching the counter turn from three to four
+A binary counter starts at `000`. Adding one repeatedly gives `001`, `010` and `011`. To compute the next value, add one at the right and follow each carry to the left.
 
-A clerk is putting checkers into a box one at a time. The box has a counter with three wheels. Each wheel has just a zero and a one printed around its rim. A small window lets us see one digit on each wheel. When the clerk drops a checker into the box, the wheel on the right advances one step.
-
-The first few deliveries are easy to follow. From `000` the first checker takes the counter to `001`. The next turns the right wheel back to zero and advances the middle wheel, giving `010`. The third brings us to `011`. Now the two wheels nearest the right have both reached their last digit.
+1. In the ones place, 1 + 1 gives binary `10`. Write `0` and carry 1.
+2. In the twos place, the original 1 plus the carry gives `10` again. Write `0` and carry 1.
+3. In the fours place, 0 plus the carry gives `1`. The result is `100`.
 
 <Figure
   src="/images/os/binary/carry.webp"
   alt="Three counter wheels showing 011 beside the same wheels showing 100."
   width={1942}
   height={809}
-  caption={<><strong>Figure 9.6</strong> The two low wheels both return to zero. Their old value of three, plus one new checker, fills the first group of four.</>}
+  caption={<><strong>Figure 9.6</strong> The two lowest bits change to 0 and the fours bit changes to 1. The total increases by one.</>}
 />
 
-When checker number four arrives, the right wheel comes back to zero. The loose checker already in the count has found a partner. A new pair belongs in the middle. The middle wheel already shows one, so advancing it brings it back to zero as well. Two pairs have just made a four. The left wheel advances to one. Once everything settles we see `100`.
+Check the arithmetic by tracking the weights. The two lower positions lose 1 + 2 and the upper position gains 4. The net change is 4 − 2 − 1 = 1.
 
-Passing a group on to the next place is called a **carry**. There were two carries in that single delivery. We can check the result by adding up the changes in the windows. The right wheel gave up one, the middle wheel gave up two, and the left wheel gained four. Giving up three in exchange for four leaves a gain of one, exactly the checker the clerk dropped into the box.
+In general, adding one clears all consecutive ones at the right end and sets the first zero to their left. If all bits are already one, the carry needs another position.
 
-A decimal counter does something familiar when it goes from `099` to `100`. Nine loose units and one new unit make one ten. That new ten joins the nine tens already there and makes a hundred. The sizes of the groups have changed, while the reason for carrying is the same.
+## The range of an unsigned field
 
-For a second clerk copying the number, it matters when the reading happens. Suppose the mechanical wheels move one after another from the right. After the first two have turned and before the left wheel moves, the windows could briefly show `000`. The box still contains four checkers. A counter like this needs a moment to settle, or an arrangement that hides the windows during a change. Last lesson we saw two individually correct readings give a misleading report. A count made from several bits gives us another reason to want all our readings to belong to the same completed change.
+Three bits have eight patterns. Listing them in increasing order shows why the maximum is seven.
 
-## Eight readings on three wheels
-
-Let the clerk keep going, taking a reading after every checker. We have few enough places to see the whole life of the counter up to the point where every wheel shows one.
-
-| Checkers in the box | Binary | Groups in the count |
+| Decimal value | Binary | Sum of weights |
 | --- | --- | --- |
-| 0 | `000` | None |
-| 1 | `001` | One |
-| 2 | `010` | A pair |
-| 3 | `011` | A pair and one |
-| 4 | `100` | A four |
-| 5 | `101` | A four and one |
-| 6 | `110` | A four and a pair |
-| 7 | `111` | A four, a pair and one |
+| 0 | `000` | 0 |
+| 1 | `001` | 1 |
+| 2 | `010` | 2 |
+| 3 | `011` | 2 + 1 |
+| 4 | `100` | 4 |
+| 5 | `101` | 4 + 1 |
+| 6 | `110` | 4 + 2 |
+| 7 | `111` | 4 + 2 + 1 |
 
-Cover the left digit with a strip of paper. The two remaining wheels go through exactly the same sequence twice. The first time they count from zero through three on their own. The second time they count from zero through three in addition to a four that is already in the box.
+The two low bits cycle through `00`, `01`, `10` and `11` twice. With a leading `0` they cover 0 through 3. With a leading `1` the extra weight of 4 moves the same four values to 4 through 7.
 
-The weight of the left place does a very particular job here. The first run of the two wheels ends at three. The second run has to start at four if we want to continue counting without a gap or a repeated count. Take a moment to imagine a poorly designed counter whose left wheel stood for three. We would have two ways to show three, `011` and `100`. Give it a weight of five instead and we could go straight from three to five with no way to show four.
+These ranges meet without a gap or overlap. Adding another position of weight 8 gives two ranges, 0 through 7 and 8 through 15. Every value appears exactly once at each fixed width.
 
-The same reasoning will keep working as we add wheels. Three wheels cover zero through seven once each. A fourth wheel worth eight gives us one run from zero through seven and another from eight through fifteen. Within each run the original three wheels still tell the counts apart. Between runs the new wheel tells us which run we are in.
+For *n* bits the unsigned range is **0 through 2ⁿ − 1**. There are 2ⁿ patterns and one represents zero. The [C++ working draft on unsigned integers](https://eel.is/c++draft/basic.fundamental) gives the same range for an unsigned type with *n* value bits.
 
-This explains why we can recover the permission boxes from a number. Once we know the number of places, every total in range has just one pattern. The [C++ working draft's description of unsigned numbers](https://eel.is/c++draft/basic.fundamental) gives a general version of this rule. **Unsigned** means we use the places to represent zero and positive whole numbers, with no provision here for a minus sign.
+Adding one to `111` gives `1000`, which exceeds the three-bit range. A counter that retains only the low three bits wraps to `000`. A program that needs the exact count must detect the carry or use enough bits to hold the result.
 
-We have eight different readings of our three wheels and seven checkers at the last reading. The empty box used up the first pattern before the clerk went to work. The eighth checker would need somewhere for a group of eight to go.
+## Converting decimal 13 to binary in two ways
 
-## Finding the record for thirteen checkers
+To write a positive integer in binary, start with the largest power of two that fits. For 13 that is 8, since 16 exceeds 13. Four positions with weights 8, 4, 2 and 1 are sufficient. Three would reach only 7.
 
-Suppose a delivery arrives all at once, a little paper bag holding thirteen checkers. With a fourth wheel fitted and the counter reset to zero, the clerk could empty the bag one checker at a time and trust the wheels to find the right reading. Someone making out the delivery slip can work it out directly from the count.
-
-There is room for an eight in thirteen. The next larger group would be sixteen, already too large. So the slip will have four places, worth eight, four, two and one. Taking eight out of the bag leaves five. This is our opening collection of checkers, and we already know the rest of the record. A four and a one will finish the job.
+At each position compare the remaining amount with the weight. If the weight fits, write `1` and subtract it. Otherwise write `0` and leave the remainder unchanged. Move to the next smaller weight.
 
 | Place under consideration | Still to account for | Digit to write | Left over |
 | --- | --- | --- | --- |
@@ -187,17 +164,22 @@ There is room for an eight in thirteen. The next larger group would be sixteen, 
 | Two | 1 | `0` | 1 |
 | One | 1 | `1` | 0 |
 
-Read the digits down the third column and we have binary `1101`. Checking in the other direction gives eight plus four plus one. We can see why the clerk had no difficult choices. Leaving out the eight would have left the remaining places with a capacity of just seven. Taking a two when there was only one left in the bag would have required a way to give one back later. The available places only add to the count.
+Reading down the third column gives `1101`. Verify it by adding 8 + 4 + 1 = 13. Each choice was forced. For instance, after subtracting 8 we still need 5. Skipping 4 would leave weights of 2 and 1, which can supply at most 3.
 
-There is another way the delivery slip could have been made, starting with the smallest pieces. Pair up the thirteen checkers. There are six pairs and one loose checker. Put a `1` at the right end of the slip and set that loose checker aside.
+A second method starts at the right. Every weight except 1 is even. Dividing an integer by 2 therefore gives its rightmost bit as the remainder. The integer quotient contains the remaining digits, each now one place farther right.
 
-Now work with the six pairs as pieces in their own right. They form three groups of four with no single pair left out. Write a `0` just to the left of the first digit. The three groups of four give us one group of eight and one group of four left out. Write a `1` for that four. Finally we have just one eight. Write the last `1` on the left.
+| Number | Quotient after division by 2 | Remainder | Position found |
+| --- | --- | --- | --- |
+| 13 | 6 | `1` | Ones |
+| 6 | 3 | `0` | Twos |
+| 3 | 1 | `1` | Fours |
+| 1 | 0 | `1` | Eights |
 
-The marks went down in the order one, zero, one, one. Their order on the finished slip is one, one, zero, one. The first result we found belonged at the right because it described what was left over after making pairs. This gives us a quick observation about any count. If the rightmost bit is one, a lone checker will be left over when we make pairs. The count is odd. If it is zero, every checker has a partner and the count is even, including the case of an empty bag.
+Stop when the quotient reaches zero. The first remainder belongs at the right, so read the remainders from bottom to top to get `1101`. Reading them top to bottom would give `1011`, which represents 11. For an input of zero, write `0` directly.
 
-## A wider space for the same five checkers
+## Leading zeros and fixed-width fields
 
-The clerk sends the delivery slips to another office. This office prints forms with five boxes for every count. A delivery of five checkers comes with the familiar little slip marked binary `101`. On the new form the person entering the records writes `00101`.
+To store binary `101` in a five-bit field, align the units position with the right edge and fill the two positions on the left with zeros. The result is `00101`. These **leading zeros** preserve the value of an unsigned integer.
 
 <Figure
   src="/images/os/binary/leading-zeros.webp"
@@ -207,47 +189,44 @@ The clerk sends the delivery slips to another office. This office prints forms w
   caption={<><strong>Figure 9.7</strong> Align the right edges. The original ones still count four and one, even with room for groups of sixteen and eight.</>}
 />
 
-The new form offers space for a group of sixteen and a group of eight. Both boxes are marked zero. The group of four still sits two places to the left of the ones place. Nothing about the arrangement of the original checkers needs to change.
+The two new positions contribute 0 × 16 + 0 × 8 = 0. The field can now hold any value up to 31, while the particular value stored is still 5. Widening a field this way is called **zero extension**.
 
-Zeros written before the first nonzero digit are called **leading zeros**. For an unsigned count we can add as many as we need on the left without changing the amount. The width of the record has changed from three bits to five. Width tells us how many places the office has provided, including the ones a particular delivery leaves unused.
+A known width also tells a program where one value ends and the next begins. Suppose a program receives `10111` and knows that it encodes two unsigned integers. Splitting it as `101` followed by `11` gives 5 and 3.
 
-There is a practical advantage to keeping those empty places on the form. Suppose a messenger has to send two counts, five followed by three, over a connection that carries one bit at a time. A compact way to write five is `101`. A compact way to write three is `11`. The messenger sends the digits in order, with no space or pause. The other office receives `10111`.
+Splitting it as `10` followed by `111` gives 2 and 7. Both interpretations use all five bits. Knowing the number of values alone leaves the boundary ambiguous.
 
-A second messenger could have sent two followed by seven. In binary that gives `10` followed by `111`. The receiving office would have exactly the same five digits on the page. In both cases the office knows the base and knows to expect two counts. There is still a missing piece of information. It needs the boundary between the records.
+With three bits per value the two sequences become `101 011` and `010 111`. The spaces show where a reader splits the bits. The sender can omit the spaces because the receiver knows to take three bits at a time.
 
-Agree on three places per count and the two deliveries now travel as `101011` and `010111`. The receiving office counts off the first three digits and draws a line. Five and three appear on one sheet, two and seven on the other. With the wider five-place form, the office could use the same idea for larger deliveries. The cost of all that convenience is sending some zeros even when the quantities happen to be small.
+A known field width lets a reader find the boundaries between values within a record. We met a similar need in [Lesson 6](/os/file-interfaces-and-formats/). Two people can agree on what every individual piece of a file means and still need a rule for finding where the next piece begins.
 
-A **field** is a part of a record set aside for a particular item of information. Giving a count a field of a known width is one way of making the boundary recoverable. We met a similar need in [Lesson 6](/os/file-interfaces-and-formats/). Two people can agree on what every individual piece of a file means and still need a rule for finding where the next piece begins.
+## Appending a bit and shifting left
 
-## A new digit at the other end
-
-The new clerk has learned that a zero can make a slip fit a wider form. One afternoon a five comes in on a three-place slip and the clerk copies it onto a form with four places. This time the clerk starts against the left edge, then fills the spare box at the right with a zero.
+Appending `0` to the **right** of `101` gives `1010`. Every old digit moves one position to the left relative to the units place. Each weight doubles, so the value changes from 5 to 10. Appending `1` gives `1011`, which adds one more for a total of 11.
 
 <Figure
   src="/images/os/binary/last-place.webp"
   alt="Two rows of digit cards read 1010 and 1011 with the final card shaded in each."
   width={1942}
   height={809}
-  caption={<><strong>Figure 9.8</strong> Appending a digit moves the old 101 into places worth twice as much. The new rightmost card decides between ten and eleven.</>}
+  caption={<><strong>Figure 9.8</strong> Appending 0 computes 2 × 5. Appending 1 computes 2 × 5 + 1.</>}
 />
 
-The copy reads binary `1010`. Count back from the right edge. The loose checker from the old slip has moved to the twos place. The four has moved to the eights place. The copy calls for eight and two, a total of ten checkers. The office is about to pay for twice the delivery it received.
+For any current value *v* and new bit *b*, appending the bit gives **2 × v + b**. The same reasoning in decimal gives 10 × v + b for a new decimal digit. For example, adding a zero at the right of decimal 5 gives 50.
 
-Each old digit has moved one step away from the ones place. Every group it describes has doubled in size. That accounts for the whole new value when the last digit is zero. A one in the new place would ask for a single extra checker as well. The record `1011` therefore calls for eleven.
+A one-bit **left shift** in a fixed-width field moves each bit left by one position, fills the rightmost position with zero and discards the old leftmost bit. Whether this gives the exact double depends on the discarded bit.
 
-The familiar decimal version is just as sensitive to which end we choose. A reading of `5` on a two-place decimal form can be written `05`. A reading of `50` would be ten times as large. The factor of ten comes from the size of a decimal exchange. For a binary exchange the factor is two.
+| Width | Original | Full double | Bits retained | Stored value |
+| --- | --- | --- | --- | --- |
+| 4 bits | `0101` | `01010` | `1010` | 10 |
+| 3 bits | `101` | `1010` | `010` | 2 |
 
-In a computer we often have a field whose width has already been fixed. A **left shift** by one position can move the bits toward the more valuable places and fill the ones place with zero. There is an important condition on using that operation to double a number. There must be room for the result.
+The four-bit shift discards zero. The three-bit shift loses a contribution of 8, leaving 10 − 8 = 2. This models the width rule in the [C++ working draft on shifts](https://eel.is/c++draft/expr.shift). The examples use small hypothetical widths. In C++, use the width of the left operand after integer promotion, which can be wider than its original storage.
 
-Start with five in four bits, `0101`. Move everything left one place within the four boxes, let the old leftmost digit fall off the edge and put a zero at the right. We get `1010`. A zero fell off and we have ten. Start instead with five in just three bits, `101`. With that same rule the result in the three boxes is `010`. The missing one would have been worth eight. The boxes hold just two of the ten we expected.
+## Reading binary digits from left to right
 
-This is a small model of the width rule in the [C++ working draft’s description of shifts](https://eel.is/c++draft/expr.shift). We have chosen three and four boxes so the lost place is easy to see. In the illustration we had the luxury of making a longer record. A machine operation that has to leave its result in the original space may lose information at the far end.
+A program can evaluate a binary number as digits arrive, starting with the most significant bit. Initialize a running total to 0. For each incoming bit, double the total and add the bit. The total always equals the value of the digits read so far, provided the calculation has enough space.
 
-## Reading a number as it arrives
-
-The office receives another record, this time with a clear boundary at the end. The digits are sent from the most significant end first. As the clerk hears each digit, there is a way to keep a running total without knowing in advance how long the message will be.
-
-The first digit is `1`. So far the value is one. The next digit is `0`. Appending a zero doubles what we have, giving two. A third digit arrives, a `1`. Double the two and add the new one, giving five. A final `1` doubles the five and brings in one more unit, giving eleven.
+For `1011`, the four updates are 2 × 0 + 1, 2 × 1 + 0, 2 × 2 + 1 and 2 × 5 + 1.
 
 | Digit just received | Record so far | How the count changes | New count |
 | --- | --- | --- | --- |
@@ -256,25 +235,21 @@ The first digit is `1`. So far the value is one. The next digit is `0`. Appendin
 | `1` | `101` | Double two and add one | 5 |
 | `1` | `1011` | Double five and add one | 11 |
 
-Halfway through the message the clerk had a total of two. On the finished sheet that first `1` alone is worth eight. Both readings make sense. The running total describes the message as it would stand if it ended at that moment. With each arrival every bit already on the page takes on twice the weight it had a moment ago.
-
-This way of reading can spare us a long row of headings across the top of a page. The exchange rate does all the work. In decimal a clerk hearing the digits one, zero, one would start with one, multiply by ten to get ten, then multiply by ten again and add one to get a hundred and one. The same succession of digits in binary gave us five at the third line of the table.
-
-We can now return to the computer with two useful ways of reading a count. When the whole pattern is visible, we can start at the right, mark off ones, twos, fours and eights, and add up the occupied places. When the digits arrive from the left, we can double the running count for each new place and add the incoming digit. These are two ways of keeping track of the very same exchanges.
+After two bits, `10` has value 2. The two remaining bits will shift that prefix two positions left, so it will contribute 2 × 4 = 8 to the final value. The suffix `11` contributes 3. Adding 8 + 3 verifies the result.
 
 ## Eleven bytes in a file, five bytes in a request
 
-The last line of the clerk's table gives us the length of a familiar file. In [Lesson 7](/os/a-document-from-key-to-disk/) the file `note.txt` held the words `spring rain`. In the encoding we chose, each of the ten letters and the single space took up one byte. There was no line break at the end. On Linux the [file size for an ordinary file](https://man7.org/linux/man-pages/man7/inode.7.html) gives its length in bytes.
+Linux measures the [size of a regular file](https://man7.org/linux/man-pages/man7/inode.7.html) in bytes. In [Lesson 7](/os/a-document-from-key-to-disk/), `note.txt` contains `spring rain` in UTF-8 without a final newline. Each of the ten letters and the space occupies one byte, so the length is 11 bytes, binary `1011`.
 
-For the next few moments, let us write all the small counts in four binary places. That gives us just enough room for the numbers in this example. A real Linux computer can handle much larger files and uses more bits to keep track of their lengths. A byte is the unit we are counting here, just as a checker was the unit in the box.
+Suppose a program opens this file and repeatedly requests up to 5 bytes at a time. The file stays unchanged and no other task moves the reading position. We use four-bit numbers for this example because they cover 0 through 15. Linux uses wider fields for these quantities.
 
-The file length is `1011`, eleven bytes. A reading program has room for five bytes at a time and asks the operating system for up to `0101` bytes. The program opens the file at the beginning. Its position is `0000`. We measure a position by counting how many bytes of the file lie before it.
+The requested count is `0101`. The position starts at `0000`. After each successful read, add the **returned count** to the previous position to find the next position.
 
 On the first request the program gets `sprin`. Five bytes came back. Its new position is `0101`, just before the g. The file still has all eleven bytes. Moving forward by five changed the program's place in the file. This is the [file offset](/os/files-and-devices/), a distance measured from the beginning. A second program opening the same file could start all the way back at zero.
 
-On the next request it gets `g rai`. The space is the second byte of this piece. Another five bytes have gone by, bringing the position to ten. We have already done this arithmetic on a delivery slip. Two lots of five make binary `1010`.
+The next read returns `g rai`, including the space. Add binary `0101` and `0101` to get `1010`. The offset is now 10. The final letter, `n`, starts at that offset.
 
-Now there is just one byte between position ten and the end of the file. The program asks for five again and receives `n`. Forward by one takes us to eleven, binary `1011`. A further request for five bytes returns a count of zero.
+Only one byte remains. The third request still asks for five bytes, but the returned count is one. The offset becomes `1010` + `0001` = `1011`. The next request returns zero bytes at the end of the file.
 
 | Position before reading | Requested count | Returned count | Position afterwards |
 | --- | --- | --- | --- |
@@ -285,14 +260,18 @@ Now there is just one byte between position ten and the end of the file. The pro
 
 These are possible results under the [Linux rules for reading a file](https://man7.org/linux/man-pages/man2/read.2.html). We assumed the file stayed put and the system supplied as many bytes as it could from the remaining text each time. A successful read can sometimes return fewer. The position advances by the number actually read.
 
-Consider the three copies of `0101` in the first row. The first describes a limit the program chose before the request. The second tells us how much work the operating system did. The third tells us where the next read will start. In the third row the limit is still five, the work done amounts to one byte and the new position is eleven. The column headings matter every bit as much as the place values.
+The first row has `0101` in three columns. They happen to be equal because the read started at zero and filled the buffer. The third row separates all three quantities. The request was 5, the result was 1 and the new offset was 11. Adding the requested count instead would incorrectly predict an offset of 15.
 
-## The size of a count and the size of what it counts
+## Bits for a length and bits for the data
 
-On a scrap of paper we managed to describe the length of the entire note with four bits. The paper says `1011`. The editor needs a great deal more information to show us the note itself.
+The number 11 fits in four bits as `1011`. The contents of an 11-byte file occupy 11 × 8 = 88 bits. A program can use the length to allocate a buffer, but it must read the contents to display the text.
 
-For instance, `winter snow` has six letters, a space and four letters in the same arrangement as `spring rain`. Saved under the same rules, it would have exactly the same length. We could repeat the entire table of requests and get all the same numbers, with different pieces of text arriving on every read that supplied any letters. A count can be completely accurate and tell us almost nothing about what was counted.
+For example, `winter snow` and `spring rain` have the same UTF-8 length. Reading them five bytes at a time can produce identical counts and offsets in the table above. The first five bytes would be `winte` in one case and `sprin` in the other.
 
-The four bits also put a limit on the files our little table can describe. Its largest possible length is eight plus four plus two plus one, or fifteen bytes. Add four letters to our eleven-byte note and we can just fit the new length in `1111`. Add one more letter of the same size and the length becomes sixteen. It takes five places to write that count in binary, `10000`. The text gained one byte. The shortest unsigned binary record of its length gained one bit.
+A four-bit length field reaches 15 bytes. For 16 bytes the length becomes binary `10000`, requiring five bits. The file contents then occupy 128 bits. To size a length field, find the largest count it must represent and include zero among the possible values.
 
-That difference will matter when we start measuring space on a computer. So far we have taken a byte as a convenient unit for the pieces of a file. In [Lesson 10](/os/bytes-and-data-size/) we will look inside a byte and find eight bit positions together. The little counter on the clerk's box already tells us how to approach them. We can count the patterns the places allow, and we can add up their weights to find the largest unsigned number they can hold. The empty box has its own reading, right at the beginning.
+Take a 256-byte file. The first byte is at offset 0, so the last byte is at offset 255. Eight bits can identify any of the 256 individual bytes, from `00000000` through `11111111`.
+
+After reading that last byte, the offset advances from 255 to 256, equal to the file length. Including this end position gives 257 possible positions from the start through the end of the file. The offset now needs nine bits to hold `100000000`.
+
+[Lesson 10](/os/bytes-and-data-size/) applies the same calculation to an eight-bit byte. Its 256 patterns represent unsigned values from 0 through 255. We will use bytes to measure the space required by larger pieces of data.

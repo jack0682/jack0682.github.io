@@ -3,43 +3,41 @@ title: "Sharing CPU Time and Memory"
 slug: sharing-time-and-memory
 lessonNumber: 4
 date: 2026-12-15
-summary: "A music player and a text editor take turns on one processor core. Follow nine milliseconds of their work to see how memory keeps a song playing and how a change in order can leave a gap in the sound."
+summary: "The scheduler chooses which task runs next on a CPU core. Calculate how the order affects audio playback and screen updates, and how much memory a playback buffer needs."
 ---
 
-A music player can prepare a little sound ahead of time and leave it in memory. The audio device can play that sound while the processor works on a line of text. By the time the device needs more music, the processor may already have finished drawing the line.
+An operating system shares a CPU core among programs by dividing its **time**. Its **scheduler** chooses which ready task runs next. The programs can also use separate regions of memory at the same time. This division of **space** lets a suspended task keep its data until it runs again.
 
-This arrangement gives both programs a share of two limited **resources**, things a program needs in order to do its work. The programs get turns using the processor. They also get room in memory, where the text and the next stretch of music can sit side by side. The operating system helps decide when each program gets a turn and how much space each can use.
+Suppose a music player has 6 milliseconds of audio ready. Preparing the next batch takes 2 milliseconds on the core. Drawing a line of text takes 7. If the editor finishes drawing before the player starts, the next batch arrives 3 milliseconds late. Running the player first prevents the gap. We can predict both outcomes by tracking when the CPU runs each task and how much audio remains in memory.
 
-## One desk, two kinds of progress
+## Why audio and text need CPU time at different moments
 
-The file `note.txt` contains `spring`. You started a song, clicked after the last letter in the editor, and typed a space followed by `rain`. Automatic saving is off. Look first at the last word in the editor, then at the headphones beside the computer.
+Open `note.txt`, which contains `spring`, and start a song. With automatic saving off, type a space and `rain` at the end of the line.
 
 <Figure
   src="/images/os/sharing/desk.webp"
   alt="A laptop shows spring rain beside a player with a waveform. Headphones rest next to the laptop."
   width={1536}
   height={1024}
-  caption={<><strong>Figure 4.1</strong> The letters can stay still while you read them. The headphones need a succession of new signals for the music to continue.</>}
+  caption={<><strong>Figure 4.1</strong> The editor draws the updated text once. The audio device consumes the prepared sound continuously.</>}
 />
 
-The word stays on the screen as you take your hands off the keyboard. You can look away, listen to a few bars, and come back to find the same letters in the same places. During those few bars, the headphones had to produce a whole succession of different sounds.
+Once the editor draws `spring rain`, the display system can show that image repeatedly. Until the text changes, the editor can stop drawing the letters and wait for input.
 
-Imagine a fault that leaves the last picture on the display for half a second. If you happen to be reading a still page, you might miss the fault entirely. Hold the audio signal at one fixed value for half a second in the middle of a sung note and the voice will drop out. Even a singer holding a perfectly steady pitch is producing a vibration. The signal has to keep changing to reproduce it.
+The audio device plays successive parts of the recording at a fixed rate. Every millisecond of playback consumes a millisecond of prepared audio. If the supply runs out, the device cannot play the next part on time.
 
-There is a second difference. While you are deciding what to write, the editor has no way to prepare the exact letters you will type. The player already has access to the recording. If the next part of the recording is available, it can work on that part early. We can use this difference to decide where a short wait will do the least harm.
+For this calculation, one CPU core executes one task at a time. The audio device can continue playing prepared data while the core executes editor instructions.
 
-For a close look at the timing, give these two programs a single processor core that follows one stream of instructions at a time. Give the computer a separate audio device that can play prepared sound on its own. We will count the work of the player and its supporting audio software together. We will do the same for the editor and the software that helps it prepare a picture. This lets us follow two pieces of work even on a desktop where several programs cooperate on each one.
+## How input makes a task ready to run
 
-## A turn on the processor
-
-Consider the instant you press the A key in `rain`. Focus on the part of the keyboard that moves under your finger and the part inside one earpiece that moves the air.
+The editor's input task can sleep until the system reports a key event. The audio task can also sleep, waking when the device needs more data. The two tasks become eligible to run for different reasons.
 
 <Figure
   src="/images/os/sharing/switch-and-driver.webp"
   alt="Cutaway views of the spring under an A key and the diaphragm inside a headphone earcup."
   width={2172}
   height={724}
-  caption={<><strong>Figure 4.2</strong> A single press can wait to be handled. The diaphragm needs its next signal on time, even while the editor handles the key.</>}
+  caption={<><strong>Figure 4.2</strong> Pressing A creates an input event. The headphone diaphragm moves in response to a signal that varies throughout playback.</>}
 />
 
 The keyboard reports a change when you push the key down. The computer can keep a record of that change until the editor gets a turn. Inside the earpiece a thin surface called a diaphragm moves back and forth as the electrical signal changes. The sound you hear at the instant you press A can come from calculations that finished before you touched the key.
@@ -50,15 +48,15 @@ Suppose the processor was already preparing more audio when the keyboard input r
 2. Once the input is available, that work is **ready**. All the information needed to begin is present. The core might still be working on audio.
 3. When the core begins following the editor’s instructions, the work is **running**. The editor can now use the caret position and the incoming character to change the line.
 
-The distinction between waiting and ready has a practical consequence. Before the key press the system can leave the editor’s input handling alone, even if the core is idle. After the input arrives, every extra moment that the audio calculation keeps the core adds to the time before the editor starts handling that input.
+A waiting task becomes ready when the event it needs occurs. It can then spend time waiting for the CPU. This second delay depends on the scheduler and on other ready tasks. If the scheduler interrupts a running task that can still continue, the task goes back to ready.
 
-Giving different pieces of work turns on the same core is called **time sharing**. The part of the operating system that selects ready work to run is the **scheduler**. Keyboard focus decides which window gets the letter. The scheduler can still give the next turn to audio. The [chapter on processes in the OSTEP textbook](https://pages.cs.wisc.edu/~remzi/OSTEP/cpu-intro.pdf) describes the states a running program can pass through as it waits for input and gets time on a CPU.
+Sharing a core by alternating among ready tasks is called **time sharing**. Keyboard focus determines which window receives the letter. The scheduler can still run the audio task first. The [chapter on processes in the OSTEP textbook](https://pages.cs.wisc.edu/~remzi/OSTEP/cpu-intro.pdf) describes the transitions among waiting, ready and running.
 
 Over the course of a second both programs can make progress, with their turns interleaved. We call that **concurrency**. Two cores could also carry out the editor’s instructions and the player’s instructions at the very same instant. That would be **parallel execution**. Even on our single core, the audio device and the core can do different physical work at the same instant. The restriction to taking turns applies to the two streams of instructions we put on that core.
 
-## Storing a few milliseconds of sound
+## Measuring the playback time left in a buffer
 
-To see how long a turn the editor can safely take, we need a way to count the sound that is ready to play. A recording can describe the changing signal as a sequence of numbers at equally spaced instants. Each number is a **sample**. The playback equipment uses the numbers in order to produce a changing electrical signal.
+Playback time depends on how many audio samples are ready and how fast the device consumes them. A **sample** is a number representing the signal level at a particular instant. Digital recordings use a sequence of samples taken at regular intervals.
 
 A stereo recording has a left channel and a right channel, one for each ear. Take the number for the left ear and the number for the right ear at the same instant. Together they make one **audio frame**. This gives us a useful unit for counting time. Playing a frame advances both ears by one step.
 
@@ -66,14 +64,14 @@ Choose a rate of 48,000 frames per second. A millisecond, written **ms**, is one
 
 The player and the audio software prepare frames and put them into a **buffer**, an area of memory that holds data until the next part of the system uses it. Imagine the frames waiting in a line. New frames join at the back. The device takes frames from the front in the order in which they should sound. A line with this rule is called a **queue**.
 
-Compare the filled parts of the two gauges below. Imagine the same song, the same volume, and the same amount of memory set aside for playback in both cases.
+Two buffers with equal capacity can contain different numbers of playable frames. Only the frames already prepared count toward the time available for the next refill.
 
 <Figure
   src="/images/os/sharing/buffer.webp"
   alt="Two audio gauges of equal length. The left is nearly full and the right has a short filled strip."
   width={2172}
   height={724}
-  caption={<><strong>Figure 4.3</strong> The filled length represents sound ready to play. At the same playback rate, the device on the right will need a refill sooner.</>}
+  caption={<><strong>Figure 4.3</strong> The full width represents capacity. The filled width represents the frames awaiting playback.</>}
 />
 
 The longer filled portion means more of the upcoming music is ready. A quiet passage can fill the buffer just as completely as a loud passage. Even a second of recorded silence needs 48,000 frames in this representation. During that second the device keeps taking frames at the usual rate.
@@ -90,7 +88,7 @@ The last row tells the player how much it can add safely. The middle row tells u
 
 The [Windows audio playback example](https://learn.microsoft.com/en-us/windows/win32/coreaudio/rendering-a-stream) shows how a program can find the amount already waiting, calculate how much space is free, and add a completed group of frames. Real audio may travel through several buffers before reaching the headphones. For the next calculation, put all the prepared sound in our one queue and let the device take it directly from there.
 
-## Nine milliseconds in two orders
+## How scheduling order affects playback
 
 Start the clock with 6 ms of sound in the queue. Two jobs are ready to run. The first is to prepare another 10 ms of music. The second is to draw the updated line in the editor. Here a **job** means one specific piece of work with a point at which it is finished.
 
@@ -102,7 +100,7 @@ Choose 2 ms of processor time for the audio job and 7 ms for the drawing job. Th
 
 From 0 to 2 ms, the core prepares new sound. The device plays 2 ms of the original 6 ms while the core works. That leaves 4 ms. At time 2 ms, the player adds its whole group of 10 ms. The queue now holds `4 + 10 = 14` ms.
 
-From 2 to 9 ms, the core draws the line. Playback uses another 7 ms, leaving `14 − 7 = 7` ms. Follow the last column down to see the queue shrink, grow all at once, and shrink again.
+From 2 to 9 ms, the core draws the line. Playback uses another 7 ms, leaving `14 − 7 = 7` ms of prepared audio.
 
 | Time | Event | Sound left |
 | --- | --- | ---: |
@@ -126,18 +124,18 @@ Give the editor the core from 0 to 7 ms. At time 6 ms the device has used the la
 
 For `9 − 6 = 3` ms the device needs frames that the player has yet to supply. This condition is called an **underrun**. Suppose our device outputs silence during a shortage and then resumes with the next frame in the song. The listener may hear a small click or break. The exact effect depends on the sound at that instant and how the system handles a shortage.
 
-The second order ends with **more** music in the queue. That can look like an improvement if we only inspect the final row. Both orders had 16 ms of music available in total, including the original 6 ms. In the first order the listener heard 9 ms of that music. In the second the listener heard 6 ms of it followed by 3 ms of silence. The extra 3 ms left in the queue is the music the listener is still waiting to hear.
+The second schedule leaves 10 ms in the queue because the device played only 6 ms of music during the 9 ms interval. In the first schedule it played all 9 ms and had 7 ms left. To detect an underrun, check whether the queue ran out **during** playback.
 
-## The delay you can see
+## CPU time, elapsed time and display latency
 
-Now look at the two views of the editor. Pick out the last letter in each and notice that the same song is playing. The views tell us how the line changed. Several different timing histories could produce those very same pictures.
+The editor first updates its text in memory. It then draws the new line, and the display system presents the result on a screen update. Each step has its own completion time.
 
 <Figure
   src="/images/os/sharing/redraw.webp"
   alt="Two desktop views show spring and then spring rain above matching music controls."
   width={2172}
   height={724}
-  caption={<><strong>Figure 4.4</strong> The last letter changes from g to n. These two pictures alone cannot tell us how long the editor waited to draw the new line.</>}
+  caption={<><strong>Figure 4.4</strong> The visible change from spring to spring rain occurs on the first screen update that includes the completed drawing.</>}
 />
 
 When drawing went first, the new picture was ready at 7 ms. When audio went first, it was ready at 9 ms. In both orders the drawing used 7 ms of **CPU time**, the time the core actually spent on that job. For **elapsed time**, start a clock when the drawing job becomes ready and stop it when the picture is complete. With audio first, the clock keeps ticking through 2 ms of waiting and 7 ms of drawing. It reads 9 ms.
@@ -155,7 +153,7 @@ The picture finished at 7 ms makes the 8 ms update with 1 ms to spare. The pictu
 
 **Latency** is the delay between two events we care about. Here we measured from the moment the drawing job became ready to the moment the line appeared. The delay from pressing the final N key to seeing the letter also includes earlier steps, such as delivering the key event and editing the text. For a real display we would have to account for how the picture reaches each part of the screen. Naming the start and finish of a delay is what makes a number like 18 ms useful.
 
-## The latest safe start
+## Calculating the latest start that meets a deadline
 
 Return to the audio calculation. The original queue gives us 6 ms to deliver the next group. This gives the job a **deadline**, the latest finishing time that still achieves the desired result. In our model a delivery exactly at 6 ms counts as on time. The next frame becomes available just as the device needs it.
 
@@ -169,13 +167,13 @@ The job itself needs 2 ms on the core. Subtract those 2 ms from the 6 ms availab
 
 At 3 ms the editor has done three of its seven milliseconds of drawing. The operating system interrupts the turn while the job is still able to run. This is called **preemption**. While the player runs, the queue falls from 3 ms to 1 ms. The refill brings it to 11 ms. The editor returns for its remaining 4 ms and finishes at 9 ms.
 
-To make this work, the computer has to preserve the editor’s place. Imagine that the editor has worked out where a letter goes and is partway through drawing it. Its partially drawn picture can stay in memory. The core also holds temporary values and information about which instruction to follow next. The system saves enough of that information to resume the drawing later and puts the player’s information in its place. This change of the work running on the core is a [**context switch**](https://pages.cs.wisc.edu/~remzi/OSTEP/cpu-mechanisms.pdf).
+Before switching away from the editor, the system saves its next instruction address and temporary values held in **registers**, small storage locations inside the CPU. It restores the player's saved state so the core can execute audio instructions. This is a [**context switch**](https://pages.cs.wisc.edu/~remzi/OSTEP/cpu-mechanisms.pdf). The partially drawn image stays in memory throughout the switch.
 
-In week 6 we will follow the switch inside the processor. For now, the important cost is the time spent saving and restoring information. Suppose the switch into audio and the work of handing the completed group to the device together add half a millisecond before delivery. Starting the switch at 3 ms would deliver the sound at 5.5 ms. Starting it at 4 ms would deliver at 6.5 ms, half a millisecond late. The earlier start left room for a cost we had originally ignored.
+Switching tasks and delivering the completed batch also take time. If these steps add 0.5 ms before delivery, the latest safe time to begin the switch is `6 − 2 − 0.5 = 3.5` ms. Starting at 3 ms delivers the frames at 5.5 ms. Starting at 4 ms misses the deadline by 0.5 ms. Week 6 examines the processor state saved during a switch.
 
 This calculation tells us which orders can work under our assumptions. A real scheduler may have little information about the number of frames waiting to play or the cost of the next calculation. Audio software can arrange to request more work while frames are still available. The operating system can give that work priority over other ready work. A high priority helps only after the job is ready. A request that first becomes ready at 5 ms would leave just 1 ms for 2 ms of work, even on an idle core. We will study how schedulers choose among ready jobs in weeks 7 and 8.
 
-## Keeping the song going
+## Average CPU demand and individual deadlines
 
 The player will have to refill the queue again and again. Over a full second of playback, 100 groups of 10 ms supply exactly one second of new music. At 2 ms of CPU time per group, the player needs `100 × 2 = 200` ms of the core’s time to replace everything the device plays in that second.
 
@@ -189,11 +187,11 @@ The two failures call for different remedies. The original player could keep up 
 
 Keeping a longer queue also affects a listener who wants to change the sound. Imagine a piano app that can only append new sound behind the frames already waiting. If 14 ms of silence are queued when you play a note, even a note prepared instantly has to wait behind those 14 ms. With just 4 ms queued it could start 10 ms sooner. The shorter queue leaves less room for a late turn. Android’s [guide to low-latency audio](https://developer.android.com/games/sdk/oboe/low-latency-audio) explains why an app tuning its buffer for a quick response also has to check for underruns.
 
-## Memory between turns
+## How programs keep their data between CPU allocations
 
-The editor’s line survives a turn spent preparing audio. The newly prepared frames survive the switch back to drawing. These two observations tell us something about memory allocation, the act of setting aside space for a particular use.
+A context switch changes which task uses the core's registers. The editor's text and the player's audio frames occupy different memory regions, so both can stay in place across a switch.
 
-Look at the chips on the memory module. Their combined storage contributes to the computer’s **physical memory**, the hardware that holds information the computer is working with. The boundaries between chips give us no way to pick out the editor’s line or the next note in the recording.
+The chips on this module provide **physical memory** (RAM), where the computer stores instructions and data in use.
 
 <Figure
   src="/images/os/sharing/memory-module.webp"
@@ -205,13 +203,13 @@ Look at the chips on the memory module. Their combined storage contributes to th
 
 For our example, imagine the operating system making some memory available to the editor and some to the player. Within its share the editor keeps the text, the position of the caret, and information for undoing recent changes. The audio software has space for the buffer and a record of which frames are ready. Both sets of information can occupy memory during the same interval. Giving different uses distinct portions of a resource at the same time is called **space sharing**.
 
-One way to see the advantage is to imagine a computer with a single working area just large enough for either program. To give the whole area to the player, we would have to put the editor’s unfinished work somewhere else first. Before the editor could continue, we would have to bring the work back. Even a brief audio calculation could require moving a large document twice. [The history of memory sharing](https://pages.cs.wisc.edu/~remzi/OSTEP/vm-intro.pdf) describes why keeping several programs in memory makes changing turns practical.
+If both tasks had to reuse the same region, the system would have to save the editor's data elsewhere before the player could overwrite it. Separate regions let the system switch tasks without copying the entire document each time. [The history of memory sharing](https://pages.cs.wisc.edu/~remzi/OSTEP/vm-intro.pdf) explains how operating systems came to support this arrangement.
 
 We can put a size on the player’s share for the queue. A **byte** is a unit for measuring amounts of digital information. Choose a sound format that uses two bytes for each sample. With a left sample and a right sample, each frame takes four bytes. Our buffer has 960 places, so the space for its frame data is `960 × 4 = 3,840` bytes. This leaves out the player’s instructions, the recording itself, and the information used to manage the queue.
 
 At the start of our example only 288 frames were ready. Those frames accounted for `288 × 4 = 1,152` bytes. The remaining 2,688 bytes could accept more frames. All 3,840 bytes were still set aside for the buffer. If the editor needs extra space for a longer paragraph at that very instant, it has to find that space elsewhere.
 
-## Using the same space again
+## Reusing storage with a ring buffer
 
 A four-minute song lasts `4 × 60 = 240` seconds. At 48,000 frames per second, the device will take 11,520,000 frames over the course of the song. The 960 places in our buffer can serve the whole recording because once a frame has played, the player can use its place again.
 
@@ -228,11 +226,11 @@ When the device takes A, place 1 becomes available. The player puts E there. Now
 
 The device must remember to start at place 2. After place 4 it goes back to place 1. The player also keeps track of where it can put the next new frame as space opens up. By moving through the places in a circle, both sides can leave B, C, and D exactly where they were. This arrangement is called a **ring buffer**. The [ALSA audio library](https://www.alsa-project.org/alsa-doc/alsa-lib/pcm.html) describes how an application and audio hardware keep track of their positions in one.
 
-The distinction between order in memory and order in time matters even when the CPU is fast enough. Playing E immediately after A would skip three frames. The buffer could be full, and the player could meet every deadline, while the device still produced the wrong sound. Reusing space works because the system keeps enough information to reconstruct the order.
+The next four frames to play are B, C, D and E. To know how much it can write, the player also needs to know how many frames remain unread. In a four-slot buffer, both an empty buffer and a full one can have the same read and write position. One implementation keeps a count from 0 to 4 to distinguish them.
 
-## A photograph joins the desktop
+## Estimating the memory needed to display a photograph
 
-Open `lake.jpg`, the photograph from Lesson 3. Look at the new window and then at the portions of the other windows you can still see. Covering a window can hide some of the text. The editor still has to remember the entire line.
+When you open `lake.jpg` from Lesson 3, the viewer reads the compressed file and computes the color of each pixel for display. The file size and the memory needed for the resulting image can differ substantially.
 
 <Figure
   src="/images/os/sharing/three-windows.webp"
@@ -250,6 +248,6 @@ Suppose the viewer first prepares a smaller preview, 750 pixels wide and 500 hig
 
 The viewer now has two different needs. It needs time on the core to work out pixel values and space to keep the results. If the viewer takes an uninterrupted turn of 7 ms just as the audio queue falls to 6 ms, the player will miss its deadline on our single core. If instead it finishes drawing and waits for you to zoom in, it can keep a 24,000,000-byte grid in memory through many audio refills without using any more CPU time for that drawing.
 
-Back at the desk, the player can keep the song going by getting short turns early enough to replenish its queue. The display can keep showing a finished picture while the core works elsewhere. The editor can keep your unsaved `spring rain` in memory throughout, even with another window in front. Time sharing accounts for the turns. Space sharing accounts for the work that survives between them.
+For each task, estimate how much CPU time it needs, when the result is due, and how many bytes must remain available between runs. In our example, a player using only one fifth of the core can still miss a 6 ms deadline. A 3,840-byte ring buffer can supply a four-minute song if the player keeps refilling it in time.
 
-One responsibility remains. The next time the player puts frames in memory, the computer has to keep those writes within the space the player may change. You might also want the player and the editor to read the same file, `playlist.txt`. **Lesson 5** explains how the operating system can allow that deliberate sharing while keeping your unfinished line private.
+What prevents the player from writing an audio frame over the editor's text? **Lesson 5** explains how the operating system protects private memory and allows both programs to read a selected file, `playlist.txt`.

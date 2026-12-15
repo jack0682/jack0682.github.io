@@ -3,32 +3,30 @@ title: "Isolation and Protection"
 slug: working-in-isolation
 lessonNumber: 5
 date: 2026-12-15
-summary: "An editor and a music player can read the same playlist. Follow a single new title through private memory, file permissions, a save, and a reload to see exactly what each app can change."
+summary: "The CPU checks memory accesses against each process's address space. The kernel checks file requests against permissions. Follow a playlist edit to see when another app can read it."
 ---
 
-A music player is halfway through a song called Rain. You open its playlist in a text editor and add Lake on a third line. The player carries on playing Rain. Its queue, the list of songs it plans to play, still ends with Wind.
+**Isolation** gives each running program private state. For example, an editor can add Lake to a playlist in memory while a music player keeps playing its own copy of Rain and Wind. A memory write by the player can change its volume without changing the editor's text.
 
-Both apps are using the same computer. You have even given them access to the same file. Yet the player can rearrange its queue, raise the volume and prepare the next few moments of sound while the word you just typed stays exactly where you put it.
+**Protection** enforces rules about who can access a resource and what operations are allowed. The CPU checks memory accesses using rules the operating system sets for each process. When an app asks to open a file, the operating system can allow reading and deny writing. These two checks let apps share a playlist file while keeping their working copies private.
 
 <Figure
   src="/images/os/isolation/private-draft.webp"
   alt="The Editor lists Rain, Wind and Lake. The Player beside it lists only Rain and Wind."
   width={2172}
   height={724}
-  caption={<><strong>Figure 5.1</strong> The third line appears only on the left. A new read of the file can tell us whether Lake has been saved yet.</>}
+  caption={<><strong>Figure 5.1</strong> Lake appears in the editor's working copy. To determine whether it has reached the file, read the file again.</>}
 />
 
-In [Lesson 4](/os/sharing-time-and-memory/), we gave the two apps enough time and memory to do their work. Now we need a rule about what each of them may do with that memory. A player that finishes its work on time can still have a serious bug. Suppose it puts the volume setting in the wrong place. We would like to limit the damage even if nobody who wrote the player anticipated that particular mistake.
+In [Lesson 4](/os/sharing-time-and-memory/), the operating system assigned memory to each app. Suppose a bug causes the player to write the volume to the wrong address. The outcome depends on which memory that address selects for the player and whether the player can write there.
 
-This is the problem of **isolation**. We want each program to have a place to work where another program's ordinary mistakes cannot reach it. We also want to let the editor send a finished list to the player. **Protection** gives us ways to enforce rules about who can do what to particular resources. One use of those rules is to keep things separate. Another is to let people share something on precise terms.
-
-## Three lists on one computer
+## The saved file, the editor's document and the playback queue
 
 Our playlist is an ordinary text file named `playlist.txt`. The player in this lesson understands a very simple convention. Each line names a song in a small music library. The first line gives the first song to play, the second line gives the next song, and so on. Many players use more elaborate formats. A line per song will let us account for every change by eye.
 
 Start with the file containing Rain on the first line and Wind on the second. To keep the order of events clear, both apps read the entire file once and close it. Each keeps the information it needs to continue working. The editor saves only when asked. The player reloads the playlist only when asked. We have turned off any service that might send changes between them.
 
-Look at the three places where we can now find these names.
+Each app uses the titles to build its own data structures. There are now three independently changeable versions of the list.
 
 * **The file** has characters in a particular order, including a line break between Rain and Wind. An app with permission to read the file can obtain those characters.
 * **The editor** has a working document. It can insert a letter in the middle of a line and undo the insertion. It keeps track of where the next letter should go.
@@ -38,31 +36,31 @@ These descriptions already differ before you type anything. Let five seconds pas
 
 Now add Lake in the editor. The working document has three lines. The file still has two. The queue still has two entries. For an especially useful comparison, have the player reload immediately. It reads the file again, finds the same two titles and rebuilds a queue of length two. This time we know it has looked for a change. Looking in the file could never have found the unsaved third line.
 
-There are two separate facts here. [Lesson 2](/os/editing-and-saving/) explains the first. An edit can leave the file untouched. The second needs a new explanation. Even though the third line exists somewhere in the same machine, the player cannot ordinarily reach into the editor's work and read or overwrite it with a memory instruction.
+As [Lesson 2](/os/editing-and-saving/) showed, the editor must save its changes for a fresh read of the file to include Lake. Reading the editor's unsaved text would require a different kind of access. To see why the player's ordinary memory instructions cannot reach that text, we need to examine how a CPU interprets addresses.
 
-## A boundary around a running program
+## Each process has its own address space
 
-A **program** can sit on storage for months. A **process** is a running instance of a program, together with the state the operating system keeps for that instance. State means information that can affect what happens next. For the player this includes the position in Rain. For the editor it includes the text that an Undo command would restore.
+A **program** is a set of instructions. A **process** is one running instance of a program, with its own execution state and resources. State includes information that affects future actions, such as the current playback position or the text the editor would restore on Undo.
 
 Imagine starting the same editor twice, with a separate process for each copy. Both can use the very same instructions for deleting a letter. One copy can be editing a shopping list while the other is editing the playlist. Pressing Backspace in the first copy should apply those instructions to the shopping list. Which instructions run explains only part of the result. We also need to know whose working state they act on.
 
 We will use one process for the editor and another for the player. A window is a poor way to count processes. One process can put several documents in separate windows. A browser can use several processes to fill just one window. What matters in this example is that the two sets of working information live in separate **address spaces**.
 
-An address is a number that an instruction can use to refer to a place in memory. Think of the instruction as saying “put this value at this number.” An address space is the set of addresses a process can use, together with what those addresses mean for it. On a typical laptop, the numbers a program uses are **virtual addresses**. The machine translates them to find the underlying memory.
+A memory instruction uses a number called an **address** to identify a location. The addresses that application instructions use on a typical laptop are **virtual addresses**. Each process has an **address space** that determines which virtual addresses it can use and what memory each one refers to.
 
-Take a deliberately tiny example. Imagine that each process can refer to numbered slots and each slot can hold one number. We will use slot 7 for two unrelated purposes. The editor has put the current line number, 3, there. The player has put its volume setting, 40, in its own slot 7.
+For a small example, let each numbered slot represent one location in a process's virtual memory. The editor stores its current line number, 3, in slot 7. The player stores its volume, 40, in its own slot 7.
 
 <Figure
   src="/images/os/isolation/private-values.webp"
   alt="The editor caret is on line 3. A volume control in a separate window reads 40."
   width={2172}
   height={724}
-  caption={<><strong>Figure 5.2</strong> Imagine both values at slot 7 in their respective processes. Moving the volume slider can change 40 without moving the caret off line 3.</>}
+  caption={<><strong>Figure 5.2</strong> Both processes use virtual slot 7. The editor's line number and the player's volume occupy separate physical locations.</>}
 />
 
-The operating system sets up a **mapping**, a correspondence between a range of virtual addresses and the memory behind it. In our example, the range containing the editor's slot 7 leads to one piece of physical memory. The player's corresponding range leads to a different piece. On real machines a mapping typically covers a block of addresses called a **page**. Our single slot stands for one location within such a block.
+The operating system divides virtual memory into fixed-size blocks called **pages**. A **page table** records how a process's virtual pages correspond to physical memory and which operations are permitted. This correspondence is a **mapping**. In this example the two pages containing slot 7 map to different blocks of physical memory.
 
-Watch three instructions run in order.
+The CPU uses the mapping of the process currently running on its core.
 
 1. The editor reads slot 7. With the editor's mapping in effect, it gets 3.
 2. The player gets a turn on the same CPU core. With the player's mapping in effect, it writes 55 to slot 7.
@@ -70,15 +68,15 @@ Watch three instructions run in order.
 
 The number 7 alone never identified the destination. To predict the result, we had to supply the process whose address space was in use. That is why two independently written programs can use the same numbers without their authors first agreeing on who gets which numbers. The [address spaces chapter of Operating Systems: Three Easy Pieces](https://pages.cs.wisc.edu/~remzi/OSTEP/vm-intro.pdf) develops this idea from the problem of keeping several programs in memory at once.
 
-## What stops a misplaced write
+## How the CPU checks a memory write
 
-A mapping would offer little protection if the player could simply choose the editor's mapping before writing 55. Something outside the player's control must decide which mappings it can use.
+A mapping protects memory only if an application cannot change the translation rules on its own. The CPU distinguishes two levels of authority for this purpose.
 
-The **kernel** is the part of the operating system that runs with special authority over the machine. On the kind of computer we are considering, the kernel can set up the information used for address translation. Ordinary application instructions run with more limited authority. They can ask the kernel to arrange more memory. They cannot simply rewrite the kernel's translation rules at will.
+The **kernel** is the part of the operating system that runs in a privileged mode. It controls the page tables. Applications run in user mode and must ask the kernel to create or modify mappings. The kernel decides whether the requested change is allowed.
 
-The processor has hardware that uses those rules as it carries out memory instructions. The rules can permit a read and forbid a write. They can also leave a range of numbers with no usable memory behind it. This arrangement lets the CPU check a huge number of accesses without asking a separate program to interpret the meaning of every volume change and every letter you type.
+On a store instruction, the CPU's **memory management unit** translates the virtual address and checks write permission for the page. It can reuse a cached translation and its permissions. A permitted write to a page already in memory can proceed entirely in hardware.
 
-Suppose a bug in the player changes the destination of its write from slot 7 to slot 8. Three very different things could happen.
+Suppose the player accidentally writes 55 to slot 8. Put a page boundary between slots 7 and 8 so that their permissions can differ. Consider three possible mappings of the page containing slot 8.
 
 * Slot 8 might be a writable place where the player keeps the number of the next song. Putting 55 there can ruin playback. The hardware sees a permitted write into the player's own memory. It has no way to tell that the number makes no sense as a song choice.
 * Slot 8 might be in a range the player may only read. The attempted write cannot go through under those rules. The processor interrupts the normal sequence of instructions and gives the kernel a chance to deal with the problem.
@@ -86,11 +84,11 @@ Suppose a bug in the player changes the destination of its write from slot 7 to 
 
 When the hardware signals a problem with a page access, we call the event a **page fault**. Sometimes the kernel can make a legitimate access possible and let the instruction try again. For example, a page the process is entitled to use may need to be brought back into memory. When an access really is forbidden, the system can report an error to the process, which may end the process. The [Linux account of page faults](https://docs.kernel.org/mm/page_tables.html) describes both outcomes.
 
-The first case is a useful limit on our expectations. Even a perfectly enforced boundary around a process can leave the wrong song playing. If the player stops with an error, the editor can still have all three lines. And if a single editor process handles ten documents, a mistake inside it could affect several of them. The reach of the mistake depends on how the work was divided up.
+The CPU checks whether the process can write to the page. It has no rule that identifies 55 as a valid volume and an invalid song number. The player must check its own data and indices to catch that error.
 
-## Giving the player one file
+## Granting read access to a selected file
 
-So far we have kept the player from changing a private document by writing to a memory address. Now suppose you want it to read your finished list. You choose Open in the player and select a document. You know exactly which document you mean. The operating system needs enough information to enforce that choice even if the player later asks for something else.
+To build its queue, the player needs the saved titles. The system can grant access to `playlist.txt` while keeping `note.txt` and the editor's private memory inaccessible.
 
 <Figure
   src="/images/os/isolation/file-picker.webp"
@@ -102,7 +100,7 @@ So far we have kept the player from changing a private document by writing to a 
 
 Here is one practical design. A system service shows the list of files and receives your selection. It gives the requesting app a way to access that document. The service can let you browse an entire folder while the app receives access to a single item. Android's [system document picker](https://developer.android.com/training/data-storage/shared/documents-files) is a real example. It also offers a separate way for a person to select a whole directory. The scope of the selection matters.
 
-To describe an access decision precisely, fill in three details.
+A file access check uses three pieces of information.
 
 1. **Who is asking.** In this example it is the player, acting under an identity the system recognizes.
 2. **Which object the request concerns.** Here the object is the particular file chosen in the picker. Another folder might also contain a file called `playlist.txt`.
@@ -121,7 +119,7 @@ The identity assumption is important. On many desktop systems two programs launc
 
 The picture of the picker by itself cannot tell you which system you are using. On a desktop where the player already has access to the entire folder, the picker may simply tell it which file you want to open. In our restricted example the selection also gives it a right it lacked.
 
-## Where a refusal takes effect
+## How the kernel enforces read-only access
 
 Start again before adding Lake. Both windows show Rain followed by Wind. Imagine that the player has a Save button for writing the current order to the playlist file. It dims that button when it has only read access.
 
@@ -130,12 +128,12 @@ Start again before adding Lake. Both windows show Rain followed by Wind. Imagine
   alt="The same two titles appear in both apps. Save is dark in the editor and pale gray in the player."
   width={2172}
   height={724}
-  caption={<><strong>Figure 5.4</strong> The dim button tells a person what to expect. Protection also has to work if a faulty player asks to write the file anyway.</>}
+  caption={<><strong>Figure 5.4</strong> The player disables Save. The system must also check any write request the player sends directly.</>}
 />
 
 Now drag Wind above Rain in the queue. The player has permission to change its own working information, so the songs can trade places immediately. It can even play them in the new order for the rest of the afternoon. A second player reading the file would still start with Rain.
 
-An interface can help you avoid an operation that would fail. A bug could still cause the player to request that operation. To see where protection comes from, follow a request all the way to the place where it can have an effect.
+Suppose a bug makes the player try to save the new order even with the button disabled. The system can still enforce the file permission.
 
 On a system with a conventional file interface, the player asks to open the file for writing. A **system call** is a controlled way for a running program to ask the kernel to do something on its behalf. The kernel can use the identity it already has for the caller, find the file, and check the requested access. Under our rules this request fails. The player gets an error. The request leaves Rain on the first line of the file.
 
@@ -147,9 +145,9 @@ There is another way the saved order might change. Some editors save a new file 
 
 This explains why we specified the folder permissions as well. To protect the contents of one particular file we need to control writes to it. To protect what a person gets by opening a particular name, we also need to consider who can change the directory entry. Lesson 3 gave us two ways of talking about the photograph on a drive. Here those two descriptions lead to different protection requirements.
 
-## A title is enough to ask for a recording
+## Reading a title and opening its recording require separate permissions
 
-We gave the player access to a tiny text file and then let it play several minutes of music. There is a step missing from that account. Take a closer look at Rain.
+The player first reads Rain from `playlist.txt`. It then needs to read audio data from a second file. Each open request identifies a separate object, so either one can fail independently.
 
 <Figure
   src="/images/os/isolation/title-and-sound.webp"
@@ -169,11 +167,11 @@ Now reverse the arrangement. Give the player access to the recordings alone. You
 
 This way of separating a job into operations helps us choose permissions. Our player's job is to follow a list, read recordings and send prepared sound to the audio system. It can do all three without permission to rewrite the list, erase a recording or examine the editor's undo history. The **principle of least privilege** says to give a program only the authority it needs for the work it is meant to do. If the player later gains a feature for editing playlists, we can revisit the permission on the selected playlist. Adding that feature gives us no reason to grant it access to `note.txt`.
 
-## The exact moment Lake becomes visible
+## When a saved edit reaches the playback queue
 
-Return to the original scene. Set aside the rearrangement experiment and start the player with Rain followed by Wind. Let the editor add Lake again. This time we will keep track of what a completely new reader would find as well as what each window shows.
+Start with Rain followed by Wind in all three copies. Add Lake in the editor, save the file, then reload it in the player. Each number below counts the titles present after that operation.
 
-We need one more assumption for this timeline. The save finishes successfully, and the next file read starts after the save has finished. We will leave the problem of reading a file halfway through an update for a later lesson. Each number in the table counts song titles.
+Assume the save succeeds and the player starts its next read only after the save completes.
 
 | Event | Editor | File | Queue |
 | --- | --- | --- | --- |
@@ -182,7 +180,7 @@ We need one more assumption for this timeline. The save finishes successfully, a
 | Save | 3 | 3 | 2 |
 | Reload | 3 | 3 | 3 |
 
-Read the row for Save slowly. The editor has sent the new text to the file. If you opened it in a third app at this instant, you could see Lake. Yet if Rain were to finish now and the player continued through its existing queue, it would play Wind and stop. There is no third entry in the queue it prepared earlier.
+Immediately after Save, a third app opening the file would read three titles. The player still has the two entries it built from its earlier read.
 
 <Figure
   src="/images/os/isolation/reload.webp"
@@ -198,7 +196,7 @@ The row for Save also tells us something about evidence. Suppose you walk into t
 
 Change the design slightly and the gap can be hard to see. An app can arrange to hear about changes to a file and decide to read it again automatically. In another design the editor could send the title directly in a message. In that version the player could learn about Lake before the file changed at all. To explain a fast update, identify the route that carried the information. The timing alone tells us very little about the route.
 
-## What taking permission away can accomplish
+## Revoking access after the player has read a file
 
 Suppose the player has finished reloading all three titles. It closes its file handle. Now remove its permission to open the playlist, leave its access to the music library alone and let it keep running. Its next request to open the playlist will fail under our policy.
 
@@ -210,7 +208,7 @@ We closed the handle on purpose. A rule about future opens leaves a further ques
 
 A related distinction concerns deliberate sharing of memory. Two processes can ask the system to make one selected region of memory available to both. A [shared mapping on Linux](https://man7.org/linux/man-pages/man2/mmap.2.html) can let a change through one mapping become visible through the other. We could put just the current song title in such a region so that a second app could display it. The rest of the queue, the volume setting and the editor's draft could all stay private. The two programs would also need a rule for when a complete title is ready to read. A reader that arrives after the first two letters have changed might otherwise see pieces of two different titles.
 
-## Two apps with permission can still lose an edit
+## How concurrent saves can lose an update
 
 Finally, give the player permission to write the playlist. You want to save a different running order from inside the player. Both apps begin with the two titles Rain and Wind. This time both can save the entire list.
 
@@ -225,8 +223,8 @@ Reverse the order of the two saves. Now a new reader finds Rain, Wind, Lake. The
 
 A possible design gives each saved version a number. Both apps start from version 8. The editor asks to save its three songs provided that the file is still at version 8. The service accepts the change and moves the number to 9. The player presents its own request based on version 8. This time the service sees 9 and reports a conflict. The player can now fetch the longer list and ask whether Wind should move ahead of Rain while Lake stays at the end.
 
-There is a subtle requirement here. The service must check the number and commit the change as one indivisible operation with respect to competing saves. If each app checks for version 8 on its own and then takes time to prepare a write, both can see 8 before either writes. We would be back where we started. Making a check and a change take effect together is an example of **atomicity**, an idea we will return to when we study how concurrent programs coordinate.
+The service must check the version and commit the change as one **atomic operation**. A competing save cannot take effect between those two steps. Otherwise both apps could check version 8 successfully before either writes, and the second write could still erase the first. This property is called **atomicity**.
 
-At the start of the lesson, one mistaken volume change threatened a line of text. Separate address spaces limited the places that write could reach. The permission on the playlist let us choose a route for the finished text to reach the player. When we gave both programs the power to save, we needed an additional rule about how to combine their work. For each problem we could name the exact operation that needed a constraint.
+To explain a change, first identify where it happened. A write to private memory depends on the process's mapping. Writing directly to the original playlist file requires permission to write to that file. Updating an existing queue requires a new read in our player. Preserving simultaneous edits also requires coordination between writers.
 
-One assumption has quietly made every successful reload useful. The editor and the player agree that one line stands for one song. Imagine a player that expects a recording's full filename on every line. It can read all four letters of Rain and still fail to find `Rain.wav`. [**Lesson 6**](/os/file-interfaces-and-formats/) follows a document into two apps to separate what the operating system promises when a read succeeds from what the apps need to know to understand the result.
+Even a successful read can leave the player unable to find a recording. One app might treat Rain as a title and another as an exact filename. [**Lesson 6**](/os/file-interfaces-and-formats/) explains how file operations deliver bytes and how a file format tells an app what those bytes mean.

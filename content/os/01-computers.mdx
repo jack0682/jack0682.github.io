@@ -3,28 +3,28 @@ title: "Computers and Operating Systems"
 slug: computers-and-operating-systems
 lessonNumber: 1
 date: 2026-12-15
-summary: "Follow a capital A from two keys on a desk to a line of text. Along the way, see how programs share a computer and how the right window gets the letter."
+summary: "The operating system manages devices, CPU time and memory. Keyboard focus determines which field receives input, and the editor uses its selection to decide what text to change."
 ---
 
-A computer has physical parts you can touch, such as a keyboard and a screen. Programs tell the computer what to do with those parts. An **operating system**, such as Windows or macOS, helps several programs share the same computer. One of its jobs is to help your typing reach the right place, even when several programs are ready to accept text.
+A **computer** executes instructions that read, process and store information. A **program** groups instructions for a task. The **operating system** (OS), such as Windows or macOS, manages the processor, memory and devices that programs share. It provides services that let programs receive keyboard input and display results.
 
-Consider a computer with a text editor on the left and a search box on the right. A **text editor** is a program for writing and changing text. Imagine the keyboard is set to US English and Caps Lock is off. Click in the empty document, hold down Shift, tap the key marked A, and let go of Shift. The editor now contains one capital letter. The search box is still empty.
+When you click in a document, that area gets **keyboard focus**, the designation that determines where ordinary typing goes. Try this with a **text editor** (a program for writing and changing text) on the left and a search box on the right. With a US English keyboard layout and Caps Lock off, click in the empty document and type `Shift+A`. Only the document receives `A`.
 
 <Figure
   src="/images/os/computers/desk.webp"
   alt="A desktop monitor above a keyboard and mouse. The Editor window on the left contains A. The Search field on the right is empty."
   width={1536}
   height={1024}
-  caption={<><strong>Figure 1.1</strong> Start on the left with the newly typed A. The empty box on the right tells us something equally useful. Two places could accept text, and only one received it.</>}
+  caption={<><strong>Figure 1.1</strong> The document had keyboard focus when you typed A. The search field was visible and stayed empty.</>}
 />
 
-The desktop software kept track of where your typing should go. The editor worked out where the letter belonged in the document. Drawing the letter took another set of steps. We can understand the division of work by following this one edit all the way through.
+The operating system and desktop software direct the input to the focused area. The editor updates the text it holds in memory. Drawing software converts that text into a pattern of dots on the screen. You can change the destination, the text and its appearance separately.
 
-## One letter, three changes
+## Key presses, document text and screen updates
 
-Begin a moment before the A appeared. The screen showed a blank page with a thin blinking line near the upper left corner. That line is the **caret**. It marks the position where typing will insert text. The caret was already visible when the document contained zero letters. Even an empty document can have something drawn on it.
+The **caret** is the blinking line that marks where new text will go. In a new document it appears at the beginning, even though the document contains zero characters.
 
-Now slow the scene down enough to separate three changes.
+Typing `Shift+A` changes three things.
 
 1. **The keys move.** Your fingers depress two keys and release them. By the end, both keys have returned to their starting positions.
 2. **The document changes.** The editor had an empty sequence of characters. Now it has one character, `A`, and the insertion position is just after it. A character here means a unit of written text, such as an English letter, a digit, or a space.
@@ -32,7 +32,7 @@ Now slow the scene down enough to separate three changes.
 
 These changes last for different lengths of time. Your hands can leave the keyboard while the letter stays on the page. When the caret blinks off, the document still contains the A. If another window covers the editor, you can bring the editor back and find the A where you left it.
 
-Consider that last case in a little more detail. Suppose a photograph fills the entire screen for a minute. During that minute the screen shows trees and a lake. When you close the photograph, the computer can show your document again without asking you to repeat your typing. Somewhere it has kept enough information to recover the view. Later we will see why keeping the text is especially useful when you want to *change* the view.
+The editor retains the character and its position in memory. It uses that information to redraw the text at a larger size or to copy a selection to the clipboard.
 
 For the rest of this lesson, assume a plain text editor on an ordinary desktop. Typing between two letters inserts text between them. The document is new, automatic saving is off, and no shortcut intercepts our keys. These details let us account for the single capital A in Figure 1.1.
 
@@ -40,7 +40,7 @@ For the rest of this lesson, assume a plain text editor on an ordinary desktop. 
 
 The parts you can touch are the **hardware**. Two are easy to see in the first illustration. The keyboard detects actions at the desk. The screen produces a picture you can see. We call information coming into the computer **input** and information it presents to the outside world **output**. Here the keyboard is an input device and the screen is an output device.
 
-Two other parts do much of their work out of sight. In a desktop computer, you might find both attached to a large circuit board inside the case.
+Inside the computer, a processor executes the editor’s instructions and main memory holds the text being edited.
 
 <Figure
   src="/images/os/computers/parts.webp"
@@ -50,21 +50,21 @@ Two other parts do much of their work out of sight. In a desktop computer, you m
   caption={<><strong>Figure 1.2</strong> The processor on the left carries out instructions. The memory module on the right holds information in use, including instructions and the text being edited. The parts are shown separately for clarity.</>}
 />
 
-The **central processing unit**, usually called the **CPU** or processor, carries out small operations specified by instructions. An instruction can tell the processor to read a value, compare two values, or put a result somewhere. Even a familiar action like replacing a word takes many such operations. We will study them individually in week 3. For now, think of the processor as the part that does the work of following instructions.
+The **central processing unit** (**CPU** or processor) executes instructions. To replace a letter, for instance, the CPU can read the start and end of a selection, compare those positions and store the new character. Each step may require several instructions. Week 3 examines individual instructions.
 
 **Main memory**, often called **RAM**, gives the computer a place to keep instructions and information it is using. Imagine typing the first half of a sentence, pausing for a minute, and finishing it. During the pause, your editor needs to retain the words already written and your place among them. It can keep both in memory while the processor does work for other programs.
 
-The difference between those two jobs becomes clearer if we stretch the pause to an hour. Keeping a word in memory for an hour does not require the processor to type it again and again. In fact, the editor can spend most of the hour waiting. Somewhere else on the same computer, a music player might be busy preparing the next second of sound.
+When an editor has no input to process, it can wait. The operating system can run a music player on the same processor during that time. When you type again, the editor can resume using the text and position in memory.
 
-A running computer also has **storage**, such as a solid-state drive, that can retain information with the power off. Ordinary main memory loses its contents when power is removed. That difference will matter when we save a document. For now the editor can keep our A in its working copy while we continue typing.
+A running computer also has **storage**, such as a solid-state drive, that can retain information with the power off. Ordinary main memory loses its contents when power is removed. The version of a document the editor keeps in memory for you to edit is its **working copy**. Our A stays in that copy while we continue typing.
 
 The [opening chapter of *Operating Systems: Three Easy Pieces*](https://pages.cs.wisc.edu/~remzi/OSTEP/intro.pdf) starts with the same physical ingredients. Much of operating systems theory grows out of a practical observation about them. The computer has a limited supply of processor time and memory, and many programs can need both at once.
 
-## A program gives an action its meaning
+## How programs interpret input and update their state
 
 A **program** is a set of instructions for a computer to follow. Collectively, programs and the information that supports them are called **software**. An **application**, or **app**, is a program you use to accomplish a task, such as editing a document or calculating a total.
 
-A useful distinction here is between the instructions and the information those instructions work on. An editor has instructions for inserting a letter. The particular letter you type and the paragraph you are writing are **data** for those instructions. The same insertion instructions can help you write a grocery list on Monday and a letter to a friend on Tuesday.
+**Data** is the information that instructions operate on. The editor can run the same insertion instructions with different data each time. For example, it might insert `A` at the start of an empty document or `t` after an existing `A`.
 
 Now keep the computer and the keys the same, and change the program. Imagine entering `1`, `2`, `+`, `3`, and `=` in a plain text editor. Then imagine entering the same sequence in a simple calculator that accepts the equals key as a command to calculate.
 
@@ -78,15 +78,15 @@ Now keep the computer and the keys the same, and change the program. Imagine ent
 
 The two programs begin to differ even before the equals sign. To the editor, `1` followed by `2` is a pair of characters in a line. The calculator treats the pair as the decimal number twelve. When you press plus, the editor adds a third character. The calculator has to remember the first number and the operation you chose while you enter the second number.
 
-By the time you press equals, the calculator has enough information to add twelve and three. The editor has every reason to preserve exactly what you typed. You may be writing a worksheet and want a student to fill in the answer.
+Pressing `=` tells this calculator to apply the stored operation to 12 and 3. The result is 15. The editor appends `=` to `12+3`, bringing the document length to five characters.
 
-This example introduces a word we will use throughout the course. A program’s **state** is the information it currently holds that can affect what it does next. Imagine two calculators that show only the number you are entering. On one you have entered `12 +` and on the other `12 −`. You type `3` on both. Both displays now show `3`. Pressing equals gives you 15 on the first calculator and 9 on the second. The stored operation makes all the difference.
+A program’s **state** is the information it holds that can affect its next action. Two calculators may both display `3` as the number being entered. If one has stored `12 +` and the other `12 −`, pressing `=` produces 15 and 9 respectively. To predict the answer, you need the stored number and operation as well as the visible number.
 
-The state of a text editor has its own surprises. Two people can type the same letter into the same word and get different results.
+In an editor, the current text, insertion position and selected range are all part of the state that determines the next edit.
 
-## How the editor chooses what to change
+## How selection determines insertion and replacement
 
-Imagine a line containing `COT`. You want `CAT`. In the first picture below, the middle letter is highlighted. This means you have made a **selection**, a range of text on which the next editing operation can act.
+A **selection** is the range of text an edit will act on. Select the `O` in `COT` and type `A`. The editor replaces that one character and produces `CAT`.
 
 <Figure
   src="/images/os/computers/replacement.webp"
@@ -111,17 +111,17 @@ Look closely at the last two rows. Both begin with the same three letters. In th
 
 The middle two rows reveal a different subtlety. Both finish with `CAT` and the caret just after A. Suppose the editor remembers each edit separately and you choose **Undo**, the command that reverses the most recent edit. In the second row it should return to `CT`. In the third it should restore `COT`. To do that, the editor needs some record of the change. Even a perfect picture of the finished word could not tell it which text to restore.
 
-We now have three kinds of information within one editor. The document contains the text. The caret or selection identifies where the next edit will act. The undo history records enough of the past to reverse earlier edits. Each serves a different purpose, and each can change independently of what you see on the page.
+The editor uses the text and selection to apply the next edit. It uses the undo history to restore an earlier version. Two documents with identical text and carets can therefore produce different results when you choose Undo.
 
-## The work programs share
+## How the operating system shares resources among programs
 
-So far we have handed the editor a letter and watched it decide what to do. Now step back to the instant before it received the letter. There is a complication. The search box on the right is ready to accept a letter, too.
+The operating system manages **resources** such as devices, processor time and memory. The way it shares each resource depends on what programs need to do with it.
 
-Imagine giving both programs the same instruction to read everything that comes from the keyboard. Each program could do its own job perfectly and still produce a miserable result. Every sentence you wrote would also become a search query. The two programs need a common rule for deciding whose turn it is to receive ordinary typing.
+For example, the editor and the search program can both receive input from the same keyboard. If every keystroke went to both, typing a paragraph would also enter it as a search query. The desktop needs to track a single destination for ordinary typing.
 
-### Choosing a destination
+### Keyboard focus selects a window and a control
 
-On our desktop, clicking in the document gives it **keyboard focus**. Focus is the designation of a particular place to receive ordinary keyboard input. The system remembers that choice after you lift your finger from the mouse button. This is why a single click can direct a whole paragraph of typing.
+Clicking the document sets keyboard focus there. The system retains that choice after you release the mouse button. This is why one click can direct a whole paragraph of typing.
 
 A **window** is an area of the desktop that presents some part of a program. A window can contain smaller interactive parts, called **controls**. A button is one kind of control. A box where you can type is another. Keeping track of the destination can involve both the desktop, which knows about the open windows, and the application, which knows how its controls are arranged.
 
@@ -147,13 +147,13 @@ This division also makes familiar features reusable. A developer can use a ready
 
 Other resources need different rules. Two windows can each occupy a separate part of the same screen at the same time. Two programs can keep different information in separate parts of memory. If both need the same processor core, the part of a CPU that can carry out a stream of instructions, the system can give each a turn. This is how a music player can keep preparing sound while your editor has keyboard focus.
 
-This is the broader role of an operating system. It manages access to limited resources and provides ways to use them that many programs can share. Different desktops divide the work among the operating system, window management software, and applications in different ways. We will follow the responsibilities first so that we can recognize them even when their boundaries change.
+Keyboard focus and CPU scheduling answer different questions. Focus determines who receives ordinary typing. **Scheduling** is how the operating system decides which ready work runs on a processor and when. The music player can run without receiving any of your keystrokes.
 
-## Typing one letter in slow motion
+## How key events produce text and pixels
 
-Go back to the moment just before Figure 1.1, when the editor on the left was empty. Its document has focus. The caret is at the beginning. This time we will follow the entire sequence, including the steps between the key and the page.
+In Figure 1.1, two key presses and two releases produce one character. To explain this count, start with the empty document in focus and the caret at the beginning.
 
-### Two keys make one letter
+### Four key events produce one character
 
 <Figure
   src="/images/os/computers/keys.webp"
@@ -212,7 +212,7 @@ The editor can ask for the changed part of its window to be redrawn. Something s
 
 This explains why the computer can do useful work between the edit and the moment you see it. Preparing a window and presenting the desktop are separate operations. If several edits arrive quickly, a program can [redraw the affected area](https://learn.microsoft.com/en-us/windows/win32/learnwin32/painting-the-window) with the latest text. You might see `At` appear together even though the editor processed A first and t second.
 
-## Change only the destination
+## How focus and zoom affect the result
 
 Start again with both fields empty. Keep the same keyboard, layout, programs, and window positions. This time click inside Search on the right before typing the capital A. Compare the result with Figure 1.1.
 
@@ -221,7 +221,7 @@ Start again with both fields empty. Keep the same keyboard, layout, programs, an
   alt="The Editor window on the left is blank. The outlined Search box on the right contains A. Both windows are visible above the keyboard."
   width={1536}
   height={1024}
-  caption={<><strong>Figure 1.8</strong> In this second run, Search had focus before the first key went down. The editor started empty and stayed empty. No letter traveled from one window to the other.</>}
+  caption={<><strong>Figure 1.8</strong> Search had focus when Shift and A went down. The search box now contains A and the editor is still empty.</>}
 />
 
 In both runs the keyboard reported the same changes. The layout gave the same capital letter. The difference was already present *before* you touched Shift. The desktop had recorded a different destination. The search program could use the letter to find matches while the editor had no new text to insert.
@@ -237,17 +237,17 @@ We can separate the picture from the text in the other direction, too. Keep the 
   alt="An editor at 100% zoom and the same document at 200% zoom. Each view contains a single A, larger in the second view."
   width={1774}
   height={887}
-  caption={<><strong>Figure 1.9</strong> Compare the size of the ink, then count the letters. At 200% the A looks larger. Each view still shows exactly one letter.</>}
+  caption={<><strong>Figure 1.9</strong> At 200% zoom the editor draws a larger A. The document still contains one character.</>}
 />
 
 At the larger size, the drawing software has to cover more pixels. The editor can obtain the new picture from the same character and the new scale. If you copy the text and paste it into a plain text field, you get one A at the destination’s usual size. This is one practical advantage of keeping the text available independently of the picture.
 
-## What the computer has kept
+## Which part of the system determines each result?
 
-We can now describe Figure 1.1 in one connected account. The keyboard, part of the computer’s **hardware**, detected two keys going down and coming up. The **operating system** and desktop software helped deliver the input to the control with keyboard focus. With our layout and Shift held down, the input meant capital A. The **application** applied its editing rule at the caret and kept the resulting text in memory. Drawing software turned a glyph into pixels, and the desktop combined the windows for display. The processor carried out instructions for many different **programs** along the way.
+In Figure 1.1 the operating system manages access to the keyboard, processor and memory. Desktop software and the application track focus. The keyboard layout and modifier state determine the character. The editor updates its working copy and requests a redraw.
 
 Each part of that account explains a different observation. Focus explains the empty search box. The editor’s selection explains why an A can replace the middle of `COT`. The distinction between a character and a glyph explains how the A can grow while the document stays one letter long.
 
-One detail is still missing from our story. We never chose a file name or asked the editor to save. The A can be visible, available to copy, and ready for the next edit while the new document has no saved file at all.
+Displaying a character and saving a file are separate operations. In our new document the editor can display and copy `A` before you have even chosen a file name.
 
 Imagine instead that we had opened a file containing `COT`, selected O, and typed A. The working copy would now read `CAT`. With automatic saving off, the file we opened could still contain `COT`. **Lesson 2** follows those two versions through saving, closing, and reopening a document.

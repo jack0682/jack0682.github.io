@@ -3,38 +3,38 @@ title: "Bytes and the Size of Data"
 slug: bytes-and-data-size
 lessonNumber: 10
 date: 2026-12-15
-summary: "Give a tiny mountain portrait a budget of 1,024 bytes. Count the shades in one pixel, pack a row into bytes, then follow a reader that reaches the end of a file with 13 pixels still missing."
+summary: "A byte contains eight bits. Calculate how many bytes an image needs, including padding and a file header, and use read counts to locate the first missing pixel in a truncated file."
 ---
 
-A small picture of a mountain appears beside your name in a music player. The entire picture fits inside a square just 32 pixels across and 32 pixels high. Against a white sky, the black outline of the ridge is easy to recognize. The reflection in the lake is as black as the ridge itself.
+A **byte** is a group of eight bits. A file's **size** is the number of bytes it contains. When a program reads a file, the operating system reports how many bytes it transferred. To tell whether those bytes contain a complete image, the program has to calculate how many bytes the image format requires.
 
-The artist makes another version at exactly the same size. This time the reflection is a little darker than the lake, and the snow on the peak is a little lighter than the clouds. The artist has kept every square in the same place. What changed is the set of choices available **inside each square**.
+Consider a grayscale image with 32 rows of 32 pixels each. A **pixel** is one position in the image grid. If the file stores one byte of brightness information per pixel, the image data takes 32 × 32 × 1 = **1,024 bytes**. A 13-byte description of the image at the beginning of the file brings the total to **1,037 bytes**. A copy that stops at byte count 1,024 will be missing the last 13 pixels. We will calculate where those pixels belong and how a program detects the loss.
 
 <Figure
   src="/images/os/bytes/mountain.webp"
   alt="Two pixelated views of a mountain and its reflection, in black and white and in shades of gray."
   width={1942}
   height={809}
-  caption={<><strong>Figure 10.1</strong> Look at the water below the ridge. Intermediate shades let the artist distinguish the reflection from the mountain while keeping the same grid.</>}
+  caption={<><strong>Figure 10.1</strong> The two grids have the same dimensions. One bit per pixel suffices for black and white on the left. The distinct gray levels in the reflection on the right require more values per pixel.</>}
 />
 
-We are going to make room for that second picture. A designer has given us a space of exactly 1,024 bytes for the picture data. That number will be enough to keep every shade the artist chose, with no room left for a single extra byte. We will also see why a perfectly good file containing this picture can be 1,037 bytes long, and how a reader can reach the end of a file of exactly 1,024 bytes with part of the mountain still missing.
+The calculation depends on three properties of the representation. The **dimensions** determine the number of pixels. The **bit depth** tells us how many bits represent each sample, such as a gray level. The **layout** specifies how to group the samples into bytes and where to store additional information such as the dimensions.
 
-The numbers are small enough that we can account for every byte. The reasoning carries over to an operating system reading a recording, a camera saving a photograph, or a text editor asking for the next piece of a document. In all three cases a program has to connect two descriptions of the same material. One description talks about things a person recognizes. The other gives an exact number of units that a computer can store and transfer.
+We will vary one property at a time. First we will keep the grid fixed and change the number of gray levels. Later we will increase the width by one pixel to see why two formats storing the same image can require different numbers of bytes.
 
-## One choice at a time
+## Bit depth determines the number of gray levels
 
-A **pixel** is one position in the rectangular grid of a digital picture. Imagine laying a clear sheet of squared paper over the mountain and choosing a single shade to stand for everything inside each square. The shade is a sample of the picture at that position. With a coarse grid, even a careful artist has to sacrifice detail. A thin trail and the rock on both sides of it might fall in the same square.
+In a grayscale image, each pixel has one numeric value called a **sample**. A black-and-white image needs just two possible sample values. One bit per pixel is sufficient because a bit has two possible values.
 
-Give the artist exactly two inks and require a single solid ink per square. A mark on our recording sheet can now be as simple as a bit. For this first sketch, let a zero stand for white and a one for black. The top of a ridge might begin with three white squares, two black squares, then three more white squares. In left-to-right order the record reads `00011000`.
+For the left image, assign 0 to white and 1 to black. Read a row from left to right. Three white pixels, two black pixels and three white pixels produce the eight bits `00011000`.
 
-That short record already needs several agreements. There are eight squares. We begin at the left edge. We use one bit per square. We know which ink the one selects. Reverse the ink rule and we get a dark sky cut by a white ridge. Reverse the direction and this particular fragment happens to look identical, since it reads the same backward. A fragment like `10000000` would expose the difference immediately. A successful test with a symmetric picture can hide an incorrect agreement about direction.
+The decoder needs both the color convention and the order of the bits. Reversing the colors turns a black ridge against white into a white ridge against black. Reversing the order of these particular eight bits has no visible effect because the sequence is symmetric. For `10000000`, reversing the order moves the black pixel from the left edge to the right. This second example distinguishes two decoding rules that gave identical results on the first input.
 
-The second picture calls for at least one intermediate shade. We can give ourselves another bit at every position. The pairs `00`, `01`, `10` and `11` give four available marks. An artist who needs only three shades could leave the last pair unused. An artist who needs a fifth shade must find another distinction to record. If we continue to give every pixel the same number of places, we will need a third bit for each pixel.
+With two bits per pixel, the four patterns `00`, `01`, `10` and `11` can represent four shades. A three-shade image could leave one pattern unused. A five-shade image needs at least three bits per pixel if every pixel has the same width and each shade has its own pattern.
 
-This is the doubling argument from [Lesson 8](/os/physical-states-and-bits/) applied to a design choice. Every extra bit at a position doubles the number of shades we can distinguish there. Adding one bit to the **whole picture** would double the number of possible complete pictures once. Adding one bit **to every pixel** gives the artist a new choice at each of 1,024 positions. Keeping track of the phrase “per pixel” will save us from a great many errors.
+As [Lesson 8](/os/physical-states-and-bits/) showed, adding a bit doubles the number of patterns because every old pattern can be extended with either 0 or 1. Increasing the depth from one to two bits **per pixel** adds one bit at each of 1,024 positions, for a total increase of 1,024 bits.
 
-For the reflection we will give the artist eight bits per pixel. We can arrive at the number of available shades by keeping a running total.
+For the image on the right, use eight bits per pixel. Successive doublings give the following capacities.
 
 | Bits per pixel | Available patterns per pixel |
 | --- | --- |
@@ -47,11 +47,11 @@ For the reflection we will give the artist eight bits per pixel. We can arrive a
 | 7 | 128 |
 | 8 | 256 |
 
-A particular picture may use only nine of those shades. We have still promised to reserve eight places for each pixel. That promise will make a chosen pixel particularly easy to locate.
+A fixed-width eight-bit layout uses the same amount of space even if only nine shades occur in the image. Each sample starts exactly eight bits after the preceding one, which makes it easy to calculate any sample's position.
 
-## The unit the file reader counts
+## File reads count bytes and the decoder counts pixels
 
-We will use the word **byte** for a group of eight bits. In specifications you may also encounter **octet**, a word that states the size of the group explicitly. A byte is a convenient meeting point between our design on paper and the ordinary file interface from [Lesson 6](/os/file-interfaces-and-formats/). When a program asks to read up to four bytes, the unit in the request has already been chosen. The program is asking for up to four groups of eight bits.
+In specifications, **octet** explicitly means eight bits. We use an eight-bit byte throughout this course. With the ordinary file interface from [Lesson 6](/os/file-interfaces-and-formats/), a program that requests four bytes can receive up to four groups of eight bits. The image decoder then interprets the bits in each group according to the format.
 
 <Figure
   src="/images/os/bytes/byte.webp"
@@ -63,17 +63,17 @@ We will use the word **byte** for a group of eight bits. In specifications you m
 
 Read the eight positions in the picture as one unsigned binary number, following [Lesson 9](/os/binary-place-value/). The one in the fours place contributes four and the one at the right contributes one. The result is five. The five leading zeros make it easy to see that we used a whole byte for this small value. The same space could hold a much larger value.
 
-It can feel strange that a file reader counts whole bytes when we just decided that a pixel might cost only one bit. Imagine a paper form with eight checkboxes printed on every detachable strip. A clerk hands out whole strips. A designer can assign one checkbox to each of eight people, all eight to one person, or four apiece to two people. The clerk can count out the right number of strips without ever seeing those instructions.
+Suppose a read returns exactly one byte. If each pixel uses one bit, the decoder can extract eight pixels from the byte. At eight bits per pixel it can extract just one. The read operation has the same result count in both cases.
 
-A reader that receives the byte `00011000` can apply our first ink rule and recover eight pixels. It could instead take the entire group as a single number. In that reading the ones have weights sixteen and eight, so the number is twenty-four. With our new shade rule it will describe one dark gray pixel. Both readings consume one byte. A count of bytes by itself gives us no reason to prefer one interpretation.
+For example, the byte `00011000` describes eight black-and-white pixels under our first rule. Interpreted as one unsigned number, its two set bits contribute 16 + 8 = 24. Under a grayscale rule in which 0 is black and 255 is white, that same byte describes one dark gray pixel.
 
-We will write **B** for byte and spell out **bit** when the smaller unit matters. The [NIST table of binary prefixes](https://physics.nist.gov/cuu/Units/binary.html) gives the same eight-to-one relationship. To convert a space of 12 B into bits, imagine opening each strip out flat. Twelve groups with eight places in each give 96 bits. In the other direction, 96 bits can fill exactly 12 B if we allow them to sit next to one another without gaps.
+We write **B** for byte and spell out **bit** for the smaller unit. The [NIST table of binary prefixes](https://physics.nist.gov/cuu/Units/binary.html) gives the conversion. Multiply 12 B by 8 bits per byte to get 96 bits. Divide 96 bits by 8 bits per byte to get 12 B when the bits are stored consecutively.
 
-The “if” matters. Suppose nine people each answer one yes-or-no question. Nine answer bits just spill into a second strip. If the answers can travel together, two bytes will suffice. If each answer has to be mailed separately in a whole-byte envelope, the same nine answers will occupy nine bytes. The information we care about and the space a particular arrangement uses can differ. We will encounter this distinction again at the end of a picture row.
+Storing multiple values consecutively in one byte is called **packing**. For nine one-bit pixels, a packed representation uses one full byte plus one bit of a second byte. The remaining seven bits in the second byte can go unused. Storing each pixel in a separate byte would take nine bytes. The number of pixels and their colors are identical in both representations.
 
-## There are 256 choices and the last one is 255
+## An unsigned byte represents 256 values from 0 through 255
 
-Imagine a drawer containing every possible one-byte pattern, one card per pattern. The cards are sorted by the unsigned number on the front. The first card has every bit set to zero. Give it the label 0. The next card is 1. When you reach the tenth card, its label is 9.
+An **unsigned integer** uses all its bit positions for nonnegative values. With eight bits there are 256 patterns. The first pattern, `00000000`, represents zero. The second, `00000001`, represents one. Counting from zero puts the last value at 256 − 1 = 255.
 
 <Figure
   src="/images/os/bytes/drawer.webp"
@@ -83,9 +83,9 @@ Imagine a drawer containing every possible one-byte pattern, one card per patter
   caption={<><strong>Figure 10.3</strong> The first card already uses one pattern. Counting all the cards from zero through 255 gives 256 choices.</>}
 />
 
-Count the cards by putting a finger on the first one and saying “one.” The finger rests on a label that says zero. For the rest of the drawer, the number you say stays one ahead of the number you see. On the 256th card you are looking at label 255. We have counted the same collection in two ways. Its **size** is 256. The largest **unsigned value** in it is 255.
+To count all integers in an inclusive range, subtract the lower endpoint from the upper endpoint and add one. The range 0 through 255 contains 255 − 0 + 1 = 256 values. Subtraction alone gives the number of steps between the endpoints.
 
-There is a second way to find the end of the drawer that does not rely on getting the counting right. Give each of the eight positions its binary weight. The largest number uses all of them.
+We can also verify the largest value by adding the binary weights of all eight positions in `11111111`.
 
 | From right | Weight | Sum so far |
 | --- | --- | --- |
@@ -100,13 +100,13 @@ There is a second way to find the end of the drawer that does not rely on gettin
 
 The right column stops one short of the next weight on every line. There is a reason. With three places we can already make every number from 0 through 7. Adding a place worth 8 lets us keep those eight arrangements with a leading zero, then take the same eight arrangements with a leading one. The new half covers 8 through 15. It begins exactly where the first half leaves off. There is neither a gap nor a duplicate.
 
-Apply that reasoning to the eighth place. The lower seven places cover 0 through 127. Turning on the eighth place adds 128 to any one of those values. The second half of the drawer covers 128 through 255. Together the two halves contain 128 + 128 = 256 cards.
+The lower seven bits represent 0 through 127. Setting the eighth bit adds 128, producing 128 through 255. Together these ranges contain 128 + 128 = 256 distinct values.
 
-In our second picture we assign the value 0 to black, 255 to white and the values between them to successive shades of gray. This follows a real file convention we will use shortly. Notice that the ink rule has changed since our first two-ink sketch. That is safe as long as each reader knows which convention is in force. The particular value 128 lies near the middle of the list. We have made no claim that a screen emits exactly half as much light there as at white. Relating a code to physical light involves another set of rules.
+In the grayscale image, 0 represents black, 255 represents white and the intermediate values specify gray levels. In the earlier one-bit image, 0 represented white. Each decoder applies the convention defined by its own format. A value of 128 is near the middle of the numeric range. The actual light intensity on a screen also depends on how the display maps values to light.
 
-## The carry that needs a new place
+## Unsigned overflow when adding one to 255
 
-Put a finger on the rightmost digit of `11111111` and try to add one. The ones place is already full. Write zero there and carry a one to the twos place. That place is full too. The carry continues through the fours, eights, sixteens, thirty-twos, sixty-fours and finally the hundred-twenty-eights. We have written eight zeros and we are still holding a one.
+**Overflow** occurs when the mathematical result of an operation lies outside the representable range. For an eight-bit unsigned result, 255 + 1 is the first addition by one that overflows. In binary, adding 1 to the rightmost 1 of `11111111` gives `10`. The result bit is 0 and the carry is 1. Each successive position contains another 1, so the carry repeats eight times.
 
 <Figure
   src="/images/os/bytes/ninth-bit.webp"
@@ -116,19 +116,19 @@ Put a finger on the rightmost digit of `11111111` and try to add one. The ones p
   caption={<><strong>Figure 10.4</strong> Adding one resets all eight places on the left counter. The new one belongs in the place worth 256.</>}
 />
 
-The place we need now has weight 256. With that ninth place available we can finish writing `100000000`. If our form has only eight boxes, there is nowhere to put the final one. This is an example of **overflow**. The mathematical result lies outside the range of the chosen representation.
+The final carry has weight 256. The exact binary result, `100000000`, requires nine bits. Keeping only the low eight bits gives `00000000`, which represents zero.
 
-A designer has several possible responses. A counter on a circular dial can go back to zero. A brightness control could stay at the brightest setting. A file writer could reject a request that cannot be recorded faithfully. For a number that should be allowed to grow, we might choose a wider field at the outset. A **field** is the part of a record set aside for one item, such as a picture width. The correct response depends on what the item means.
+A program must choose how to handle this case. Arithmetic that keeps the low eight bits **wraps** to zero. A brightness adjustment can **saturate** at 255 to keep a white pixel white. A file writer may reject an out-of-range value or use a wider **field**, the part of a record reserved for one item.
 
-Consider a one-byte field for the number of shades in the artist's palette. Directly writing the number 256 will fail. Yet every individual shade fits. We can fix the design in at least two precise ways. We could assign a wider field to the count. Alternatively, if the palette always starts at zero, contains consecutive entries and has at least one entry, we can store the **largest allowed index**. The reader adds one to find the count. A field of 255 then describes 256 entries, and a field of zero describes a palette of one entry.
+A **palette** is a table of colors. A pixel can store the index of its color in this table. Suppose a file reserves one byte for each index and another single byte for the total number of colors. With 256 colors the indices 0 through 255 all fit, but the count 256 exceeds the largest unsigned byte value. The format could use a wider field for the count. It could also record the **largest allowed index** if the indices are consecutive, begin at zero and the table has at least one entry. The reader then adds one to find the count. A field of 255 describes 256 entries, and a field of zero describes a palette of one entry.
 
-We gained something by stating those assumptions. We also lost a possibility. The second scheme has no representation for an empty palette. It already uses all 256 patterns to describe sizes 1 through 256. If an empty palette must also be allowed, we have 257 distinct cases. Calling one of the patterns “empty” will take it away from a size we could previously describe. No clever rearrangement of those 256 cards can keep all 257 meanings distinct without help from somewhere else.
+The second scheme requires at least one entry. Sizes 1 through 256 already use all 256 patterns. An empty palette would add a 257th case, so supporting it requires more space or a separate indication that the palette is absent.
 
-This issue reappears whenever a program measures a region. A strip with 256 bytes has a perfectly good last position numbered 255 if we start at zero. A counter that must report how many bytes were transferred needs to be able to report 256 as well as zero. The largest position that exists inside a region and the size of the region place different demands on a counter.
+For the same reason, all positions in a 256-byte buffer can be numbered from 0 through 255, but a read count must also represent 256 when the entire buffer is filled. The count has 257 possible values if we include a read that returns zero bytes.
 
-## The area of a picture and the cost of one square
+## Calculating raster size from dimensions and bytes per pixel
 
-Look at the dimensions of the mountain sketch below and the enlarged square beside it. To make a record of the whole picture we start at the top left, walk along the first row, then start at the left edge of the row below. Keep going until we reach the bottom right. This ordered collection of samples is the **raster**. Our record includes every position, even an entire row of unbroken white sky.
+The **raster** is the ordered sequence of pixel samples. In our image, storage starts at the top left, proceeds from left to right across each row and continues down the image. With fixed-width whole-byte pixels, no gaps and no compression, the raster size in bytes is **width × height × bytes per pixel**.
 
 <Figure
   src="/images/os/bytes/grid.webp"
@@ -138,25 +138,25 @@ Look at the dimensions of the mountain sketch below and the enlarged square besi
   caption={<><strong>Figure 10.5</strong> The two side lengths determine how many samples we need. The value 128 describes just one of those samples.</>}
 />
 
-There are 32 choices of column for each of 32 rows. That gives 32 × 32 = 1,024 pixels. With one eight-bit sample per pixel the units cancel neatly. Thirty-two pixels per row times one byte per pixel gives 32 bytes per row. Thirty-two rows times 32 bytes per row gives 1,024 bytes. That is exactly the budget the designer gave us.
+There are 32 × 32 = 1,024 pixels. Each row contains 32 pixels × 1 byte per pixel = 32 bytes. Multiplying by 32 rows gives 1,024 bytes for the raster alone.
 
 We can make a second check by counting bits first. Multiply 1,024 pixels by 8 bits per pixel to get 8,192 bits. Divide by 8 bits per byte. We recover the same 1,024 bytes. The apparently unnecessary multiplication and division reveal a common mistake. An estimate of 8,192 **bytes** for this picture has charged eight whole bytes for each shade.
 
-For a very different estimate, suppose we want to put a fine line around the mountain and double the number of samples in each direction. There will be 64 columns and 64 rows. Each row costs twice as much, and now there are twice as many rows to pay for. The new picture occupies 4,096 bytes. We could also see this by cutting it into four squares, each the size of our original. Doubling both dimensions has multiplied the area by four.
+Doubling both dimensions produces 64 rows of 64 one-byte samples. Each row is twice as long and there are twice as many rows. The result is 64 × 64 = 4,096 bytes, four times the original size.
 
-Keep the original dimensions and give the artist separate controls for red, green and blue, like the color triples in Lesson 6. Allow one byte for each of the three components. A single position now costs three bytes even if all three components happen to be equal and the result looks gray. The row costs 96 bytes and the whole raster costs 3,072 bytes. The number of possible colors at one position has grown to 256 × 256 × 256, because the artist may choose each component independently. That is 16,777,216 choices in a space of just three bytes.
+Now consider an RGB image with the same dimensions. As in the color triples in Lesson 6, each pixel has a red, a green and a blue component. We allocate one byte per component. A pixel occupies three bytes even when all three components have equal values and the result looks gray. Each row needs 32 × 3 = 96 bytes, so the raster needs 32 × 96 = 3,072 bytes. Each component can independently take any of 256 values. This gives 256 × 256 × 256 = 16,777,216 possible colors per pixel.
 
-This is worth pausing over. To **list** all those colors in a catalog would require millions of entries. To **choose** one of them we need just one triple. Adding a byte multiplies the number of choices by 256 while adding only one byte to the space occupied by a single choice.
+Each extra byte multiplies the number of possible values by 256. A single RGB pixel still stores just three numbers. For example, the triple `128 128 128` selects one gray level from the 16,777,216 possible colors and occupies three bytes.
 
 All these estimates depend on keeping a fixed amount of space for each pixel and storing every pixel. A format that records a long stretch of sky once along with a repetition count would need a different calculation. A solid sky and a field of finely scattered stars could then have different costs despite having identical dimensions. In the rest of this lesson we will keep the simpler arrangement so that we can predict exact positions.
 
-## A short row can waste a surprisingly large space
+## Row padding changes the size of a packed image
 
 The first mountain used just black and white. With one bit per pixel, 32 pixels fit into four bytes. Each of 32 rows costs four bytes, giving 128 bytes for the complete raster. We saved a factor of eight at the price of giving up the intermediate shades.
 
-Now let the artist add a single column of black border along the right edge. The new width is 33 pixels. The height stays at 32. How much the border costs depends on what happens at the end of a row.
+Increase the width to 33 pixels and keep the height at 32. The extra column adds 32 bits of image information. The resulting file size depends on whether consecutive rows can share a byte.
 
-Imagine unrolling all the bits in one long stream. The first row uses four whole bytes and the first bit of a fifth. The next row can start in the second bit of that fifth byte. We use the same rule at every boundary. The 33 × 32 = 1,056 bits fill 132 bytes exactly. The extra column has cost four bytes. Finding a row now takes a little care because its first bit can be partway into a byte.
+With continuous packing, the first row uses four whole bytes and the first bit of a fifth. The next row starts in the second bit of that fifth byte. The 33 × 32 = 1,056 bits fill 132 bytes exactly. The extra column adds four bytes. To locate a row, the decoder needs both the starting byte and the bit position within it.
 
 There is another reasonable arrangement. Start every row at the beginning of a fresh byte. After the thirty-third bit, leave the remaining seven positions in that byte unused. The reader knows the width and can skip those extra positions. Bits included to meet a layout rule like this are called **padding**. Here the reader must consume the space even though it should draw nothing for those bits.
 
@@ -171,15 +171,15 @@ Each row in the second arrangement needs five bytes. The picture now takes 5 × 
 | 40 | 5 | 0 | 160 |
 | 41 | 6 | 7 | 192 |
 
-Adding the thirty-third column costs 32 bytes. Adding the thirty-fourth costs nothing extra. Both additions bring 32 new answers about the picture. The first opens a new byte in every row. The second fills positions that have already been paid for.
+With each row aligned to a byte, increasing the width from 32 to 33 adds a byte per row, or 32 bytes in total. Increasing the width from 33 to 34 uses one of the seven padding bits per row and leaves the size unchanged.
 
 This is the rule used by the [raw PBM image format](https://netpbm.sourceforge.net/doc/pbm.html). It assigns one bit to each black or white pixel and fills the last byte of each row out to a full byte. The specification even settles the direction within each byte. The first pixel in a group uses the place of greatest weight. Our earlier fragment with a single black pixel at the left edge, `10000000`, is an example. At a width of 33, the final byte in a row has only that first place available for picture information.
 
 A reliable procedure for this layout is to divide one row's bit count by eight, add a whole byte if any bits remain, and only then multiply by the number of rows. Rounding once for the whole picture gives the wrong answer whenever small unused spaces belonging to different rows could have shared a byte on paper but cannot share one in the file.
 
-## Why two size labels differ by 24 bytes
+## Decimal and binary size units, kB and KiB
 
-We can now describe the artist's budget in a shorter way. The unit **kibibyte**, written **KiB**, groups 1,024 bytes together. The unit **kilobyte**, written **kB**, groups 1,000 bytes together. The lowercase i in the first symbol tells us which grouping the writer chose.
+A **kibibyte** (KiB) contains 1,024 bytes. A **kilobyte** (kB) contains 1,000 bytes. The 32 × 32 grayscale raster occupies exactly 1 KiB, which exceeds 1 kB by 24 bytes.
 
 <Figure
   src="/images/os/bytes/units.webp"
@@ -197,17 +197,17 @@ Take row 2, column 5. The five row bits are `00010` and the five column bits are
 
 This tidy split works because the row width is exactly a power of two and a sample occupies one byte. A row of 33 one-byte samples would place row 2, column 5 at position 71. The straightforward multiplication still works. Simply joining the same two groups of bits would put us two places too early. The layout determines which arithmetic is valid.
 
-Suppose someone offers to hold the gray picture in exactly 1 kB. The first 31 rows take 992 bytes. There is room for eight more pixels. The remaining 24 pixels in the last row have nowhere to go. In a display rounded to a whole number of kilobytes the original raster might appear as “1 kB,” so for a close decision we would want the exact count in bytes.
+A 1 kB buffer can hold 31 complete rows of the grayscale image, or 31 × 32 = 992 bytes. Only 1,000 − 992 = 8 bytes remain for the last row, so 24 pixels will be missing. A display that rounds 1,024 bytes to the nearest whole kilobyte may show “1 kB.” Use the exact byte count to check capacity.
 
 The difference grows when we make bigger groups. One megabyte, or MB, is 1,000 groups of 1,000 bytes. One mebibyte, or MiB, is 1,024 groups of 1,024 bytes. Write the numbers out and we have 1,000,000 B and 1,048,576 B respectively. The difference is now 48,576 B. Using 24 as a fixed correction would fail because the grouping changed at both levels.
 
 In the other direction, a file whose length is exactly 1,024,000 B can be described as 1,024 kB or 1,000 KiB. Divide the same byte count by the unit named in each column. The two results describe the same file down to the last bit. A change of unit alone never makes more space available.
 
-## The thirteen bytes before the sky
+## A PGM file adds a header to the raster
 
-Hand the gray raster to a friend as a loose strip of 1,024 bytes. We know it is square. Someone seeing the strip for the first time could reasonably lay it out in 16 rows of 64 pixels. They might also choose 64 rows of 16. The same strip fills both rectangles exactly. The second row would begin at byte offset 64 in the first layout and 16 in the second. That changes which parts of the mountain appear above one another.
+A **header** stores information the decoder needs to interpret the data that follows. A raster of 1,024 one-byte samples could form 32 rows of 32 pixels, 16 rows of 64 pixels or 64 rows of 16 pixels. In these layouts the second row begins 32, 64 or 16 bytes from the start of the raster. A decoder needs the width to determine which pixels appear directly below one another.
 
-A file can carry the missing instructions along with the strip. We will use the [raw PGM format](https://netpbm.sourceforge.net/doc/pgm.html), a close relative of the color format in Lesson 6. Our particular file contains exactly one picture. It starts with three lines. Every line here ends with one line feed, including the last one. There are no blank lines or comments.
+The [raw PGM format](https://netpbm.sourceforge.net/doc/pgm.html) specifies how to record the dimensions and sample range for a grayscale image. Our file contains one image. Its header consists of the three lines below, each ending in a single line feed. There are no comments or blank lines.
 
 ```text
 P5
@@ -226,19 +226,21 @@ The first line identifies the raw grayscale format. The second gives the width a
 
 The three printed digits of `255` take three bytes in the header. A white pixel whose value is 255 takes **one** byte in the raster. In the header the reader expects separate symbols for the digits two, five and five. It builds up a number from those symbols. In the raster the reader already expects a sample, so the eight ones of a single byte are enough.
 
-The difference has a useful consequence. After the reader consumes the line feed that ends our header, the following byte might have the very same value as a line feed. It is now a legitimate dark gray pixel. A reader that keeps discarding anything that looks like extra spacing can eat part of the sky. Even the meaning of a single byte depends on where the reader is in the format.
+The decoder changes its interpretation of bytes as soon as it consumes the line feed after `255`. A line feed has byte value 10. If the first sample also has value 10, the file contains two consecutive bytes of value 10. The first terminates the header. The second is a dark gray pixel. Skipping both would shift every subsequent pixel by one position.
 
-Our file has a length of 13 + 1,024 = 1,037 B. We can decide whether it fits a promise of 1 KiB only after specifying what the promise covers. A player that reserves 1 KiB for decoded shades and keeps the dimensions elsewhere has enough space. A service that accepts uploads of at most 1 KiB per complete file will turn this file away. Both have enforced the same numerical limit on different things.
+The total file size is 13 + 1,024 = **1,037 B**. A program that reserves 1 KiB for decoded samples and stores the dimensions elsewhere has enough memory for the raster. An upload service with a 1 KiB limit on the entire file will reject it because the header adds 13 bytes.
 
 The number thirteen belongs to these exact lines. A longer width, a comment or a different legal arrangement of spaces can change the header length. A reader for general PGM files must find the end of the header by following the format. It cannot simply skip thirteen bytes in every picture.
 
-## A full buffer and an unfinished picture
+## Locating the first missing pixel in a truncated file
 
-The music player receives a copy of the file. A mistake in the copying program has left it with only the first 1,024 bytes. The copy begins with a perfectly readable header. Its first few rows look fine too. We can predict exactly where the picture will break before we draw a single square.
+A file is **truncated** when it has been shortened. Suppose a copy operation preserves only the first 1,024 bytes of our 1,037-byte file. The header is intact, so the decoder still expects 32 rows of 32 one-byte samples.
 
-Imagine putting the bytes on a long table with a numbered place for each byte, beginning at zero. An **offset** is the number of bytes we have to pass to get to a particular place. At offset zero we pass nothing. At offset 13 we pass the whole header. A file of length 1,024 has a last occupied place at offset 1,023. This is the same distinction we met in the drawer with 256 cards.
+A **byte offset** is the number of bytes preceding a position, measured from a specified starting point. File offset 0 identifies the first byte of the header. File offset 13 identifies the first byte of the raster. The last byte in a 1,024-byte file has offset 1,023.
 
-We can approach the damage from either end of the table. Starting at the front, take away the 13 bytes the header uses. The remaining 1,011 bytes can supply 31 complete rows of 32 pixels, using 992 bytes. That leaves 19 pixels for the final row. Starting at the other end, compare the expected 1,037 bytes with the 1,024 we received. The missing 13 bytes are all at the end. They would have filled the rightmost 13 positions in that row.
+Consider the pixel at row 2, column 5 again. Its offset within the raster is 2 × 32 + 5 = 69. Its offset within this file is 13 + 69 = **82**. Reading file offset 69 by mistake would give us sample 69 − 13 = 56. Since 56 = 1 × 32 + 24, we would read row 1, column 24. Both offsets are within the file, so the operating system can complete either read successfully. The decoder has to choose the right starting point.
+
+Subtracting the header leaves 1,024 − 13 = 1,011 sample bytes. The first 31 rows use 31 × 32 = 992 bytes. That leaves 1,011 − 992 = 19 pixels in the final row. Its rightmost 32 − 19 = 13 pixels are missing.
 
 <Figure
   src="/images/os/bytes/last-row.webp"
@@ -248,11 +250,11 @@ We can approach the damage from either end of the table. Starting at the front, 
   caption={<><strong>Figure 10.7</strong> After 31 complete rows, only 19 sample bytes remain in the copy. The first empty position has column number 19 when counting from zero.</>}
 />
 
-We can even name the first missing square. The last row is row 31, and the first 19 columns have numbers 0 through 18. Row 31, column 19 would have begun at file offset 13 + 31 × 32 + 19 = 1,024. That is exactly where the copy stops. If you ever get two slightly different answers in a calculation like this, check whether you have counted the final occupied place or stepped forward to the next free one.
+The last row is row 31. Its first 19 columns are numbered 0 through 18. The first missing pixel, at row 31, column 19, would have file offset 13 + 31 × 32 + 19 = 1,024. This is exactly one byte beyond the last available offset of 1,023.
 
-The earlier example with a 1 kB limit lost 24 pixels. Here we have more room and lose 13. The earlier limit applied to the raster alone. This one includes a header. Put the header inside that earlier 1,000-byte limit and we would have only 987 samples. Even the next-to-last row would be incomplete. A byte budget always comes with a boundary around the things it includes.
+Compare three different size limits. With 1,000 bytes for the raster alone, 24 pixels are missing. With 1,024 bytes for the entire file, the header leaves room for 1,011 pixels, so 13 are missing. With 1,000 bytes for the entire file, only 987 samples fit. That leaves 1,024 − 987 = 37 missing pixels, all 32 in the last row and five in the preceding row.
 
-## How the reader discovers the loss
+## Detecting truncation from read counts and end of file
 
 The player sets aside a **buffer**, a region of memory where it will receive bytes before working on them. Ours has room for 512 bytes. It will be reused. Once the reader has examined a piece and put the decoded samples in their places in the picture, the next piece can overwrite the same buffer. The file can be much longer than the space for one delivery.
 
@@ -273,17 +275,17 @@ On the third request the complete file supplies those last 13 bytes. Only the fi
 
 A positive count smaller than the request can occur before the end of a stream. A reader that wants everything keeps track of the total and asks again. In this example the fourth request on the complete file returns zero. On the damaged copy a zero arrives one request earlier. In both cases, with a positive request size and an ordinary file at its end, zero tells us the file has no more bytes to give. A read error would be a separate outcome.
 
-The operating system can finish reading the damaged copy successfully. It delivered every byte the copy contained. The picture reader has an extra piece of knowledge. It read a promise of 32 rows of 32 one-byte samples. It can report an incomplete picture because its running count fell short of that promise. This is the division of work we saw in [Lesson 6](/os/file-interfaces-and-formats/), now precise enough to identify the first missing pixel.
+The operating system successfully transferred all 1,024 bytes in the copy. Only the image decoder can compare the 1,011 received sample bytes with the 1,024 required by the header. This is the division of work from [Lesson 6](/os/file-interfaces-and-formats/). The operating system reports the byte count and the end of the file. The application detects the incomplete image.
 
-A player might show a plain gray patch in the corner and display a warning. That patch would be a choice by the player. Even if the rest of the lake is smooth enough to guess the missing shades, the reader has no way to recover the artist's exact choices from these bytes alone. Two pictures that differ only in the bottom right pixel would give exactly the same damaged copy.
+A viewer may fill the missing area with gray and display a warning. The gray pixels are substitutes. To see why exact recovery is impossible from this copy alone, consider two original images that differ only in the bottom right pixel. Removing the final 13 bytes from each produces identical files. No decoder can determine which of the two originals produced the copy.
 
-## When one more shade doubles the raster
+## Changing the PGM maximum from 255 to 256 doubles the raster
 
-Return to the artist. The original gray picture allows values from 0 through 255. The artist asks for one more level and changes the maximum in the header from `255` to `256`. Both numbers take three printed digits. All the other characters in the header stay in place. On paper this seems like a very small change.
+In a raw PGM file, the maximum sample value in the header determines the width of every stored sample. Changing `255` to `256` keeps the header at 13 bytes because both numbers have three decimal digits. It changes the size of the raster even if all the pixels still have values below 256.
 
-There are now 257 choices, including black at zero. Eight bits leave one choice out. Nine bits would give 512 choices, enough to cover the new range. A designer free to invent a layout could pack consecutive nine-bit samples into a continuous strip. Our 1,024 samples would use 9,216 bits, or 1,152 bytes. Every group of eight samples would take nine bytes.
+The range 0 through 256 contains 257 distinct values. Eight bits can represent only 256 of them. Nine bits can represent 512 values, enough for the new range. If a format packed the nine bits of each sample immediately after the preceding sample, eight samples would occupy 72 bits, or nine bytes. Our 1,024 samples would use 9,216 bits, or 1,152 bytes.
 
-The raw PGM rules give an exact answer for a file that an existing reader can open. A maximum below 256 calls for one byte per sample. From 256 through 65,535 each sample occupies two bytes, with the more significant byte first. The two bytes work like a pair of places in a much larger counting system. The left one counts groups of 256 and the right one counts single units. A sample with value 256 is stored as a byte worth one followed by a byte worth zero.
+The raw PGM format specifies storage in whole bytes per sample. A maximum below 256 calls for one byte per sample. From 256 through 65,535 each sample occupies two bytes, with the more significant byte first. To recover the value, multiply the first byte by 256 and add the second. For example, a sample with value 256 is stored as a byte with value 1 followed by a byte with value 0.
 
 | Representation of one row | Row size | Raster size |
 | --- | --- | --- |
@@ -291,13 +293,13 @@ The raw PGM rules give an exact answer for a file that an existing reader can op
 | 32 tightly packed nine-bit samples | 36 B | 1,152 B |
 | 32 two-byte samples | 64 B | 2,048 B |
 
-The middle row describes our imaginary format. A raw PGM reader following the new header will expect the last row of the table. The complete new file therefore takes 2,061 bytes. Changing just the three digits in the old file would leave the reader looking for twice as much raster as it could find. Even the first pixel could be wrong because the reader would combine the first two old pixels into a single sample.
+The middle row shows the size with nine-bit packing for comparison. A raw PGM decoder uses the last row for a maximum of 256. The complete new file therefore takes 13 + 2,048 = 2,061 bytes. Changing only the header in the old file would leave half the expected raster data missing. Even the first pixel could be wrong. If the first two old pixels have values 0 and 90, the decoder combines them into one sample with value 0 × 256 + 90 = 90. It should have read 0 for the first pixel.
 
 This also explains why measuring the length of a file can tell us only so much. A 2,048-byte raster could equally well describe a 64 by 32 picture with one byte per sample. To set aside space for the displayed picture, the player needs to know the dimensions and the representation it will use in memory. To copy the file unchanged it can simply keep passing along each group of bytes it receives.
 
-## One byte on the desk
+## Interpreting the same byte as a pixel or a character
 
-Pick up one of the original artist's gray squares. Its byte reads `01000001`. The ones are in the places worth 64 and 1. In the first gray picture a sample of 65 gives a dark patch of rock. The byte has done its job without knowing anything about mountains.
+The bit pattern `01000001` has unsigned value 64 + 1 = 65. In the raster of our original eight-bit grayscale image, the decoder uses that value for one dark gray pixel. A text decoder uses a different rule for exactly the same bits.
 
 <Figure
   src="/images/os/bytes/letter.webp"
@@ -311,4 +313,4 @@ Place that same byte alone in a file that an editor opens as [UTF-8 text](https:
 
 We can now give three useful answers about that square. It takes eight bits to store. Its unsigned value is 65. What it represents depends on the rule used where it appears. Each answer came from a different piece of evidence. We counted positions, added their weights, then consulted the format.
 
-In **Lesson 11** we will follow the letter A into a short document. We will separate the number assigned to a character from the sequence of bytes a writer puts in a file, and see how two documents with the same number of letters can require different amounts of space.
+[Lesson 11](/os/characters-and-encodings/) explains how a character encoding maps text to bytes, and why two documents with the same number of letters can require different amounts of space.
