@@ -132,6 +132,26 @@ A path taking at most 28 ns delivers the result by 72 ns, leaving 3 ns of **slac
 
 This calculation checks the *latest* arrival. A separate hold check considers the *earliest* arrival of new data at the same edge, especially when the two clocks arrive at different times. Increasing the interval to the next edge helps the setup check but leaves that same-edge timing unchanged. The [Computation Structures notes on sequential logic](https://computationstructures.org/notes/sequential_logic/notes.html) derive both constraints.
 
+To check both constraints together, take the launching edge as time zero. Let $T$ be the positive clock period and $\delta$ the arrival time of the corresponding edge at the receiver, positive when it arrives late. Assume the same offset on every cycle. Let $D_{\min}$ and $D_{\max}$ be the earliest and latest delays from the launching edge through the first flip-flop and logic to the receiver input. The subscripts $\min$ and $\max$ select the minimum and maximum. Use $h$ for hold time and $s$ for setup time. Measure everything in nanoseconds.
+
+The new signal must arrive no earlier than the end of the current hold interval and no later than the start of the next setup interval.
+
+$$
+D_{\min}\ge\delta+h
+$$
+
+$$
+D_{\max}\le T+\delta-s
+$$
+
+Move the other terms across each inequality to find the allowed range of clock offsets.
+
+$$
+D_{\max}+s-T\le\delta\le D_{\min}-h
+$$
+
+For the path above, $D_{\max}=72$, $s=25$, $T=100$ and $h=0$. Suppose separately that a minimum delay of $D_{\min}=5$ has been established for the whole path. This last number is illustrative. The allowed interval is $-3\le\delta\le5$. A 6 ns late edge gives the new data more time to settle for the next cycle, yet the earliest change at 5 ns can already disturb the current sample. A maximum delay specification by itself cannot certify the upper end of this interval.
+
 ## Why two independent bits give four patterns
 
 Write bit A first and bit B second. If A is `0`, B can be `0` or `1`, giving `00` and `01`. If A is `1`, the same choices for B give `10` and `11`.
@@ -347,7 +367,19 @@ The **Hamming distance** between two patterns of equal length counts positions a
 
 The rows have no reading in common. If they shared a reading, changing at most one bit to reach it and at most one more to reach the other codeword would connect the codewords in two flips. Their distance is three, so that is impossible. This explains why a [minimum distance of three suffices to correct one flip](https://computationstructures.org/notes/information/notes.html).
 
-Now try protecting four data bits at once. We need 16 codewords. At length `n` each requires `n + 1` distinct readings, one unchanged and one for each possible error position. At length six we would need 16 × 7 = 112 readings but have only 64. At length seven we need 16 × 8 = 128 and have exactly 128. Counting rules out six bits. To show seven really work, we need a construction.
+Let $k$ be the number of data bits and $r$ the number of added check bits. Both are whole counts, with $k\ge1$ and $r\ge0$. A word has $n=k+r$ bits. There are $2^k$ possible messages because each data bit doubles the count. Each message needs $n+1$ distinct readings, one unchanged and one per possible flip. To correct any one error these sets must fit without overlap in the $2^n$ possible received patterns.
+
+$$
+2^k(n+1)\le 2^n
+$$
+
+Divide both sides by the positive count $2^k$. Since $2^n=2^k\,2^r$, the right side reduces to the number of possible check patterns. Substituting for $n$ gives a direct test for a proposed check count.
+
+$$
+k+r+1\le 2^r
+$$
+
+For $k=4$, two checks would require $7\le4$, which fails. Three checks give $8\le8$, an exact fit. Keeping three checks and adding just one data bit would require $9\le8$. This counting argument can rule a design out. To show that seven total bits work for four data bits, we still need to construct the code.
 
 Number the seven positions from left to right. Place the four data bits `1011` in positions 3, 5, 6 and 7. Fill the other positions so that each row below contains an even number of ones. Each check includes just one of the positions we still need to fill.
 

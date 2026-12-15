@@ -91,6 +91,14 @@ The third read writes `d` into the first byte of the buffer. The other three pos
 
 On a positive return value `n`, consume exactly the first `n` bytes. The offset also advances by `n`. The three positive results add up to `4 + 4 + 1 = 9` bytes.
 
+We can predict the number of calls in this trace. Let $N$ be the file size in bytes, a nonnegative integer. Start at offset zero and request a fixed positive integer $b$ bytes on every call. Assume a stable regular file, no errors and a read that always returns as many bytes as the request and remaining data allow. After $m$ calls we can have received at most $mb$ bytes. The smallest whole number of calls with $mb\ge N$ gives the number $m$ of calls that actually return data.
+
+$$
+m=\left\lceil\frac{N}{b}\right\rceil
+$$
+
+The ceiling $\lceil u\rceil$ rounds a number $u$ up to the smallest integer at least that large. With $N=9$ and $b=4$, the quotient is 2.25. The fraction requires a third call. A loop that stops only on a zero return needs $m+1$ calls, four here. For eight bytes the second call fills the buffer exactly and the third confirms end of file. For an empty file $m=0$ and the first call returns zero. If a read can return fewer bytes while more remain, the formula gives only a lower bound. For example, three bytes followed by three and then two would take three data calls for eight bytes.
+
 ## How the player recognizes complete lines
 
 The player keeps a partial line between calls. After the first read it has `Rain`. Both `Rain` and `Rainbow` start with these four bytes, so it needs another read to determine the end of the title.
@@ -260,6 +268,22 @@ In the editor, change the second line from `2 1` to `1 2`. Leave every space and
 />
 
 With a width of one, the viewer finishes the first row as soon as it places the red pixel. The height of two tells it there is another row. It takes the next three numbers and places blue at the beginning of that row, immediately beneath red.
+
+A decoder can calculate the destination of each color value as soon as it finishes parsing the digits. Number the color values from zero, excluding the header. Let $k$ be that index, $W$ the width in pixels and $H$ the height in rows. Each of the $WH$ pixels has three values, so the valid range is $0\le k\lt 3WH$. Count a three-digit value such as 255 once.
+
+Dividing $k$ by three gives a whole number of complete pixels $p$ preceding the current pixel and a remainder $c$ selecting its channel. The floor brackets discard the fractional part and $\bmod$ returns the remainder. Channels 0, 1 and 2 mean red, green and blue.
+
+$$
+p=\lfloor k/3\rfloor,\qquad c=k\bmod 3
+$$
+
+Apply the same division to the pixel index, this time grouping $W$ pixels into a row. The complete rows give the vertical coordinate $y$ and the pixels already used in this row give the horizontal coordinate $x$. Both start at zero at the upper left.
+
+$$
+y=\lfloor p/W\rfloor,\qquad x=p\bmod W
+$$
+
+The last 255 has $k=5$, so $p=1$ and $c=2$. At $W=2$ it sets blue at $(x,y)=(1,0)$. At $W=1$ it sets blue at $(0,1)$. A seventh value would have $k=6$ and $p=2$, yielding $y=H$ in either image. The last valid row is $H-1$. A decoder must stop placing values before computing a destination outside the image.
 
 In the editor, both sets of color numbers still sit on a single line. The viewer has made two rows out of them. We can also go the other way. Restore `2 1` in the header and put a line break between the two groups of color numbers. The last part of the file now looks like this.
 

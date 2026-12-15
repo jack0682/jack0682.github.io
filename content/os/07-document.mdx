@@ -89,6 +89,20 @@ Return to the 12 milliseconds of buffered sound. Suppose the editor always has a
 
 The third delivery meets its deadline exactly. The next block must arrive by time 30. At time 29 the player has just started its turn. It needs 3 milliseconds and has only 1 left. Once the device runs out, the amount waiting stays at zero. The remaining 2 milliseconds of the delay become an audible gap.
 
+We can use the delivery times to size the initial buffer. Let $B$ be the initial amount of sound, $P$ the playback duration per new block and, for delivery number $k$, let $t_k$ be the elapsed time since playback began. All three times are in milliseconds. Count deliveries from $k=1$. Immediately before delivery $k$, only $k-1$ new blocks have contributed. For uninterrupted playback, the time consumed must be at most the sound supplied.
+
+$$
+t_k \le B+(k-1)P
+$$
+
+The product $(k-1)P$ counts the sound added so far. Subtract it to find how much the initial buffer must cover. For a run of $N$ deliveries, choose the largest requirement over all positive integers $k$ through $N$. Assume enough room for every queued block.
+
+$$
+B \ge \max_{1\le k\le N}\big[t_k-(k-1)P\big]
+$$
+
+Here $\max$ selects the largest value in brackets. With $t_k=8k$ and $P=6$, the expression becomes $2k+6$. Four deliveries require 8, 10, 12 and 14 ms respectively. Starting with 14 ms would cover all four. No finite buffer covers every delivery if that schedule repeats forever. If delivery times vary, the largest requirement can occur in the middle of the run.
+
 There are two timing constraints here. To keep up indefinitely the player needs 3 milliseconds of processor time for every 6 milliseconds of playback, half the core. It receives only three eighths. A larger initial buffer can delay the first gap. It cannot make up for a persistent shortage. Even with half the core on average, a single long wait can exhaust a small buffer. With 6 milliseconds queued and 3 needed to prepare a block, the player can afford at most 3 milliseconds of other work before that block is due, including any interruptions during its turn.
 
 ## Taking a snapshot when Save begins
@@ -166,6 +180,18 @@ Compare three possible outcomes of the Linux write request for `ain`. In the fir
 | `−1` with error `ENOSPC` | 8 | Stop saving and report the space shortage |
 
 A return of `−1` signals failure. Subtracting one from the counter would cause the editor to send the r again. A return of zero with bytes still pending also needs explicit handling. This editor stops and reports lack of progress, since blindly repeating an unchanged request could keep the save running indefinitely.
+
+We can bound the number of calls that accept at least one byte. Let $i$ count all calls made so far, including interruptions. Write $L$ for the fixed snapshot length, $d_i$ for the total accepted so far and $R_i$ for the amount remaining. These three quantities are nonnegative integer numbers of bytes. Initially $d_0=0$. If call $i+1$ accepts $r$ bytes, it moves that many bytes from the remaining count into the accepted count.
+
+$$
+R_i=L-d_i,\qquad 0\le r\le R_i
+$$
+
+$$
+R_{i+1}=L-(d_i+r)=R_i-r
+$$
+
+For $L=11$ and $d_1=8$, we have $R_1=3$. A one-byte success leaves $R_2=2$. An interruption before any transfer instead gives $r=0$ and leaves $R_2=3$. Here $r$ counts actual progress even when the call reports an error. Every positive result decreases the remaining count by at least one, so at most $L$ positive results are possible. The argument puts no limit on the number of interruptions.
 
 Once `done` reaches 11, look up the two names in Figure 7.5. A reader asking for the familiar name still gets only six bytes.
 

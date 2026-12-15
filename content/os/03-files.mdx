@@ -146,6 +146,26 @@ Suppose moving and settling the head takes 5 ms and the drive can stream 125,000
 
 For the whole photograph, one continuous transfer needs `2,500,000 / 125,000,000 = 0.020` second, or 20 ms. With one initial positioning delay that gives about 29.2 ms. Split the same photograph across ten distant regions that each need a fresh 5 ms movement and an independent rotational wait. The expected time becomes `10 × (5 + 4.17) + 20 = 111.7` ms. The byte count stayed constant. This calculation uses an assumed sustained rate that already accounts for routine track changes. Actual drives can rearrange pending requests, and their transfer rates vary with location.
 
+We can use those assumptions to find when positioning takes more time on average than transferring the data. Let $r$ be the rotation rate in revolutions per minute and $s$ the mean head movement time in seconds. At a random arrival angle, the wait ranges uniformly from zero to a full revolution of $60/r$ seconds. The mean is the midpoint, $30/r$ seconds. Write $p$ for the mean positioning time in seconds per region.
+
+$$
+p=s+\frac{30}{r}
+$$
+
+Suppose the read visits $m$ regions in sequence, each requiring fresh positioning. Here $m$ is a positive integer. Let $D$ count bytes read in total and $v$ be the sustained transfer rate in bytes per second. Both rates $r$ and $v$ must be positive. With no overlap between positioning and transfer, the mean total time $T$ in seconds is
+
+$$
+T=mp+\frac{D}{v}
+$$
+
+For a fixed byte count, each extra region adds $p$ seconds even if its contents are tiny. To find the point where the two terms are equal, set $mp=D/v$, then multiply by $v$ and divide by $m$.
+
+$$
+\frac{D}{m}=vp
+$$
+
+The left side is the average number of bytes per region. The right side counts how many bytes could transfer during one positioning delay. With $r=7200$ and $s=0.005$, we get $p\approx0.00917$ seconds. Using the unrounded value and $v=125{,}000{,}000$ gives $vp\approx1{,}145{,}833$ bytes, where $\approx$ means approximately equal. For the photograph, two regions average 1,250,000 bytes each. Three average only about 833,333 bytes each. Already at three regions the expected positioning time of 27.5 ms exceeds the 20 ms transfer time.
+
 The drive contains electronics called a **controller** that handle details such as positioning the head. The computer can ask for data in numbered units called **blocks**. Each holds a fixed number of bytes on a given drive. The controller works out how to obtain the data for a particular block. A block number is useful even on an SSD, whose controller can find the data in flash cells. A shared way to number units of storage allows much of the operating system to work with either drive.
 
 ### How an SSD can move data while keeping a block number stable
@@ -200,6 +220,26 @@ In an initialized extent, `ee_block` holds the starting block within the file an
 For a read starting at byte 1,638,398, division by 4,096 gives block 399 and remainder 4,094. Block 399 falls in the first extent, so its file system block is `5,000 + (399 − 0) = 5,399`. Take the final two bytes there. The next file block is 400. Its number lands exactly at the start of the second extent, so the next two bytes come from `9,000 + (400 − 400) = 9,000`. Merely adding one to 5,399 would direct the read outside the photograph.
 
 At the other boundary, the last byte of the photograph has offset 2,499,999. It lies in file block 610 at position 1,439, in file system block `9,000 + (610 − 400) = 9,210`. Although that block has another `4,096 − 1,440 = 2,656` bytes of capacity, a read starting one byte later is already at the end of the file. The extent locates the block. The length recorded in the inode limits what the program can read from it.
+
+To predict how many file blocks a single read touches, first limit the request to the bytes that actually exist. Assume an ordinary file of fixed length $L$ bytes, a starting offset $x$ with $0 \le x \le L$, and a requested count of $q \ge 0$ bytes. All are integers. Suppose the read succeeds and returns as much as possible. The returned length $t$ is the smaller of the requested and remaining counts. The function $\min$ picks that smaller value.
+
+$$
+t=\min(q,L-x)
+$$
+
+Let $B$ be the positive integer block size in bytes. Divide $x$ by $B$. The remainder $j$ counts the bytes skipped within the first block. The operator $\bmod$ computes that remainder.
+
+$$
+j=x\bmod B
+$$
+
+For $t>0$, measure from the beginning of that block through the last returned byte. This span includes $j$ skipped bytes followed by $t$ returned bytes. Divide by the block size and round up with the ceiling brackets to count the distinct file blocks $N$.
+
+$$
+N=\left\lceil\frac{j+t}{B}\right\rceil
+$$
+
+At $x=1{,}638{,}398$ with $B=4096$, we have $j=4094$. Returning two bytes fills the first block exactly and $N=1$. A third byte makes the numerator 4,097 and $N=2$. Four bytes still touch two blocks. If $x=L$ or the request length $q=0$, then $t=0$ and we must set $N=0$ directly. At the end of this photograph $j=1440$, so blindly rounding up would count a block even though the program received nothing. This count describes the file offsets returned. A cache can satisfy a read without any device request.
 
 ## Copying a large file with a smaller buffer
 

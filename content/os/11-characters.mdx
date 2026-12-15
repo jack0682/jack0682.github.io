@@ -245,6 +245,22 @@ Find 2 and 5 in the last column. They occur beside byte counts 3 and 10. The sel
 
 There is no row for unit position 4. That position falls between `D83C` and `DF31`. Both units belong to one scalar, so no byte position in well-formed UTF-8 corresponds to the requested split. An API that promises to replace whole scalars can reject this endpoint. A selection tool that expands outward to a complete scalar would move a starting position of 4 back to 3, or an ending position of 4 forward to 5. These choices have different effects on which text is deleted. The caller needs to know the policy.
 
+The table can be computed for any well-formed string. Number its $N$ scalar values from zero. Write $u_i$ for the scalar at index $i$. Let $b(u)$ count the UTF-8 bytes used by scalar $u$ and $t(u)$ its UTF-16 code units. These are lengths, so $b$ takes values from one to four and $t$ takes one or two. Both encodings must represent exactly the same scalar sequence, with no extra signature in either count.
+
+Let $k$ denote a **boundary** with exactly $k$ scalars before it, from zero through $N$ inclusive. Write $B(k)$ for its byte offset and $T(k)$ for its code unit offset. The sum symbol $\sum$ adds the lengths of the scalars from index zero through index $k-1$. The scalar at index $k$, if present, starts at this boundary and contributes nothing to its position.
+
+$$
+B(k)=\sum_{i=0}^{k-1} b(u_i)
+$$
+
+$$
+T(k)=\sum_{i=0}^{k-1} t(u_i)
+$$
+
+At $k=0$ both sums are empty and equal zero. For any subsequent boundary we can add just the latest length to the preceding total. These **prefix sums** are strictly increasing because each encoded scalar occupies at least one unit in each encoding. That gives a precise criterion for converting a UTF-16 endpoint $x$ to a UTF-8 byte offset. Take $x$ to be a nonnegative integer measured in UTF-16 code units from the start. Find the first $k$ for which $T(k)\ge x$. If equality holds, the answer is $B(k)$. If the total jumps past $x$, the requested endpoint splits a pair. If no such $k$ exists, the endpoint is past the end.
+
+For the last two scalars, subtract the common prefix. Their byte length is $B(4)-B(2)=10-3=7$, and their UTF-16 length is $T(4)-T(2)=5-2=3$. For $x=4$ the first total at least four is five, which explains the missing row. Strict increase guarantees uniqueness when a solution exists. It does not guarantee existence.
+
 ### Finding a character near an arbitrary file offset
 
 Suppose a search result points at byte 8 in the original file. A positioned read there returns `8C`. Its top two bits are `10`, so we are inside a sequence. Byte 7 is `9F`, another continuation. Byte 6 is `F0`. Reading forward from 6 gives a complete four-byte encoding that covers position 8. In a known valid UTF-8 file this backward search needs at most three steps. In an unverified file a candidate start still has to pass the length, continuation and range checks below. A long run of continuation bytes may have no valid start at all.
@@ -252,6 +268,24 @@ Suppose a search result points at byte 8 in the original file. A positioned read
 Finding the start nearby says nothing about how many scalars precede it. Six bytes might contain six ASCII characters, two three-byte syllables or the three characters in our example. For repeated lookups an editor could record the three cumulative counts every 256 scalars. To find scalar boundary 600, it would read the entry for 512 and decode another 88 scalars, at most 352 bytes. Constructing this index takes a pass over the text. Its advantage appears when the editor needs many positions in the same document.
 
 An edit can make those entries stale. Replacing just the seedling with A removes four bytes and adds one, removes two UTF-16 units and adds one, and preserves the scalar count. For any following text the byte offsets decrease by three and the unit positions decrease by one. An editor that stores counts separately for consecutive pieces of text can update the affected piece and sum the lengths of preceding pieces when it needs an absolute offset. Both designs depend on one further condition. The file and the widget must agree on the sequence of scalars. We will see how two programs can display the same word and disagree on that sequence.
+
+We can put a bound on the work between index entries. Suppose entries are spaced $s$ scalars apart, where $s$ is a positive integer, with the first at boundary zero. For a requested scalar boundary $k$, let $j$ be the last indexed boundary at or before it. Floor brackets discard the fractional part of a nonnegative quotient, so $\lfloor k/s\rfloor$ counts whole index intervals. Multiplication by $s$ converts that count back to a scalar position.
+
+$$
+j=s\left\lfloor k/s\right\rfloor
+$$
+
+Write $D$ for the number of UTF-8 bytes the decoder must process from $j$ to $k$, excluding storage read-ahead. There are $k-j$ scalars left, at most $s-1$. Each contributes one to four bytes.
+
+$$
+D=B(k)-B(j)
+$$
+
+$$
+k-j\le D\le 4(k-j)\le 4(s-1)
+$$
+
+At $s=256$ the worst case is 1,020 bytes, reached just before an indexed boundary if the preceding 255 scalars all need four bytes. At $k=600$ the tighter bound is 352. Halving the interval to 128 lowers the worst case to 508 but leaves the bound for 600 unchanged. Both intervals place the last entry at 512. Meanwhile a document of $N$ scalars needs $1+\lfloor N/s\rfloor$ regular entries, counting the one at zero. This is the memory cost of reducing the maximum scan, assuming a fixed number of bytes per entry.
 
 ## Grapheme clusters, code points and normalization
 
@@ -428,6 +462,24 @@ Trace the seedling one byte at a time. Before accepting a continuation the decod
 | `B1` | 1,996 × 64 + 49 = 127,793 | 0 | Ready for a new start |
 
 Keeping the `90` lower bound for one step too long would reject `8C` and lose a perfectly good seedling. Resetting it whenever a new read begins has the opposite failure. Split `F0 80 80 80` just after `F0`. A reader that forgets the special lower bound between calls could accept a four-byte encoding of zero. The first continuation must satisfy exactly the same test regardless of which call supplied it.
+
+We can express the decoder's range check directly in terms of the values still possible. Let $a$ be the nonnegative integer accumulated from the payload bits so far, and $m$ the number of continuation bytes still required by the lead. Each continuation adds six bits, so multiplying by $2^6=64$ shifts the old payload left by six places. If the next payload is $q$ between zero and 63, the updated accumulator $a'$ and remaining count $m'$ are
+
+$$
+a'=64a+q,\qquad m'=m-1.
+$$
+
+The prime marks the state after consuming one valid continuation. Before that step, $m$ remaining payloads supply $6m$ bits. If we allow all six-bit patterns for each, the smallest possible completion $L$ appends all zeros. The greatest $U$ appends all ones. These are inclusive bounds on candidate integers, before applying the scalar and encoding-length rules.
+
+$$
+L=a\,64^m
+$$
+
+$$
+U=L+64^m-1
+$$
+
+Take `F4 8F`. The lead contributes 4, and `8F` contributes 15. This gives $a=4\cdot64+15=271$ with $m=2$. The interval starts at $271\cdot4096=1{,}110{,}016$ and ends at $1{,}114{,}111$, exactly U+10FFFF. Changing the second byte to `90` raises the accumulator to 272. Now even the lower bound is $1{,}114{,}112$. No choice of the two remaining bytes can bring it back into range. This is why a streaming decoder can diagnose that error while reading the second byte, even if the next two bytes have yet to arrive.
 
 ## Recovering from malformed input without losing the next character
 

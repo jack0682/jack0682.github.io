@@ -69,6 +69,26 @@ It can keep one extra piece of state, a yes-or-no value called `pendingCR`. Seei
 
 Both rows in the table yield the same working text. To reproduce the original bytes when saving, the editor must remember something else. One choice of line ending for the whole file suffices if every break was alike. For a file containing both kinds, exact reproduction requires preserving which kind occurred at each break. This matters even if you changed just one letter. [Qt’s text mode](https://doc.qt.io/qt-6/qiodevicebase.html) illustrates a common alternative policy. It converts line endings on input and uses the local convention on output. A save can then change bytes on lines you never touched.
 
+Even keeping the original byte count can leave several possible files. Consider a file with $\ell$ one-byte ASCII letters and $n$ line breaks, of which $k$ use CRLF. All three counts are nonnegative integers and $0 \le k \le n$. Assume there are no other bytes. Each LF break costs one byte and each CRLF break costs two. Counting the bytes in these groups gives the file length $L$ in bytes.
+
+$$
+L = \ell + (n-k) + 2k
+$$
+
+$$
+k = L - \ell - n
+$$
+
+For `spring` and `rain`, $\ell=10$ and $n=1$. The original length of 12 bytes would recover $k=12-10-1=1$. There is exactly one place that CRLF can go.
+
+Now take $n=4$ and $k=2$. The first CRLF can occupy any of four positions and the second any of the remaining three. Swapping their order describes the same file twice. Dividing by two leaves $4\cdot3/2=6$ files of identical length and identical normalized text. In general the number of possible originals is the **binomial coefficient** below. The top number counts available positions and the bottom number counts how many to choose.
+
+$$
+\binom{n}{k}=\frac{n!}{k!(n-k)!}
+$$
+
+The exclamation mark means factorial, the product of integers from 1 through its argument, with $0!=1$. The numerator counts all orderings of the positions. The two factors multiplied in the denominator remove reorderings within the CRLF group and within the LF group. For $k=0$ or $k=n$ the count drops to one. Only in those cases can the length and normalized text alone identify every line ending in this model.
+
 Return to the original one-line file containing `spring`.
 
 ## How typing changes the working copy and the unsaved indicator
@@ -149,6 +169,20 @@ Follow one save through the normal temporary-file path. The editor has prepared 
 Qt remembers a write failure. A later call to [QSaveFile::commit](https://doc.qt.io/qt-6/qsavefile.html#commit) discards the failed attempt and reports failure. Even when all eleven bytes reached the temporary file, the editor still needs the result of the operation that puts it in place. Only after that operation succeeds should it update the saved position. If the program discovers an error of its own while generating the output, it can call `cancelWriting()` to prevent publication of that temporary file.
 
 Permission to change an existing file and permission to create a new entry in its directory are separate. A user may have the first alone. By default the attempt to open a temporary file for this save can then fail before any changes. If the application enables [direct write fallback](https://doc.qt.io/qt-6/qsavefile.html#setDirectWriteFallback), Qt can open the original for writing in this situation. Once that file has been emptied and four bytes have been written, a failure can leave only `spri` under the original name. Calling `cancelWriting()` cannot reconstruct the missing `ng`. Keeping the eleven characters in memory now gives the user a chance to save a complete version elsewhere.
+
+A temporary file also changes the amount of free space required. Model a file system that allocates whole blocks of $B$ bytes, where $B$ is a positive integer. Assume separate data blocks for the two files, no compression and no extra space needed for bookkeeping. For a length of $x$ bytes, a nonnegative integer, let $u(x)$ count the blocks required. We need the smallest integer block count whose product with $B$ reaches at least $x$. Dividing by $B$ and rounding up gives
+
+$$
+u(x)=\left\lceil\frac{x}{B}\right\rceil
+$$
+
+The ceiling brackets leave an integer unchanged and round any fractional result up to the next integer. An empty file uses zero data blocks in this model. Just before replacement, the old and new files coexist. Write $o$ and $d$ for their respective lengths in bytes and $P$ for the peak number of blocks they occupy together.
+
+$$
+P=u(o)+u(d)
+$$
+
+Use deliberately tiny blocks with $B=4$. The old `spring` needs $u(6)=2$ blocks. The new `spring rain` needs $u(11)=3$. The peak is $P=5$ blocks. If the old blocks are released immediately after replacement, usage grows by only $3-2=1$ block in the end. With two free blocks at the start, however, the temporary file can hold only $2\cdot4=8$ bytes. It cannot reach eleven while preserving the original. Actual allocation and the point at which a space error is reported depend on the file system.
 
 So the result of a failed save depends on how far the work got and how the editor arranged its writes. From here through the next few examples, every save succeeds.
 

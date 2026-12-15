@@ -208,6 +208,16 @@ A strict comparison matters. When `b` is zero the result equals `a` and nothing 
 
 The same carry can extend the calculation. Split an eight-bit sum into two four-bit operations. To add `0010 1101` and `0001 0111`, add the low halves first. Store `0100` and keep the carry we detected. Add the high halves with that carry to get 2 + 1 + 1 = 4. The full result `0100 0100` is 68, matching 45 + 23. Omitting the carry produces `0011 0100`, or 52. The missing unit in the high half has weight 16 in the original number.
 
+The carry rule also explains a subtlety in adding a third group of bits. Let a group have width $w$ bits, a positive integer, and let $M=2^w$ be the weight of the next group in units of the current one. The two group values $a$ and $b$ are integers from zero through $M-1$. Now allow an incoming carry $c$ of zero or one. Call the exact total $u$, the outgoing carry $q$ and the stored group $s$.
+
+$$
+u=a+b+c=Mq+s
+$$
+
+Dividing $u$ by $M$ gives quotient $q$ and remainder $s$, with $0\le s<M$. The largest total is $2M-1$, so the quotient is always a single bit. When $q=1$, subtracting $M$ gives $s=a+b+c-M$. The earlier strict comparison can now miss a carry because $b+c$ can reach $M$.
+
+For $w=4$, take $a=6$, $b=15$ and $c=1$. Then $u=22=16+6$. The stored value equals the first operand even though the outgoing carry is one. In general, equality signals a carry precisely when $c=1$ and $b=M-1$. Without the incoming carry, equality still means the second operand was zero.
+
 ## Converting decimal 13 to binary in two ways
 
 To write a positive integer in binary, start with the largest power of two that fits. For 13 that is 8, since 16 exceeds 13. Four positions with weights 8, 4, 2 and 1 are sufficient. Three would reach only 7.
@@ -265,6 +275,26 @@ The two flags contribute a value from 0 through 3. Every other position has a we
 Now divide 43 by eight. The quotient 5 is the kind, and the remainder 3 is the length. Taking this last remainder is equivalent to applying AND with `00000111` because all higher weights are multiples of eight. A program can thus shift right by two, then keep three bits using a mask.
 
 Reversing the calculation checks the boundaries. The kind has five positions below it, the length has two, and the flags start at the units place. We recover 5 × 32 + 3 × 4 + 2 = 174. Applying the three-bit mask *before* removing the flags would give `110`, or 6. This plausible but incorrect length includes both flags.
+
+The calculation works at any valid position in an unsigned record. Let $x$ be its integer value. Count $p$ bits below the field and $w$ bits in it, with $p\ge0$, $w\ge1$ and $p+w$ at most the record width. Write $H$, $F$ and $L$ for the unsigned values above, inside and below the field. An empty part contributes zero. Each part is multiplied by the weight of its lowest position.
+
+$$
+x=2^{p+w}H+2^p F+L
+$$
+
+The low part satisfies $0\le L<2^p$. Division by $2^p$ turns it into a fraction smaller than one. The floor brackets round down, leaving the integer quotient $Q$.
+
+$$
+Q=\left\lfloor x/2^p\right\rfloor=2^wH+F
+$$
+
+Since $0\le F<2^w$, dividing again by $2^w$ leaves precisely the desired remainder. The operator $\bmod$ takes that remainder.
+
+$$
+F=Q\bmod 2^w
+$$
+
+For $x=174$, $p=2$ and $w=3$, this gives $43\bmod 8=3$. At the lowest position $p=0$, the first divisor becomes one. The same formula extracts the two flags with $w=2$, giving $174\bmod 4=2$.
 
 ## Appending a bit and shifting left
 

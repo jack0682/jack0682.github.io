@@ -170,6 +170,21 @@ Here is the complete order for a tightly packed output made of whole bytes. Take
 
 There is a practical reason for keeping the factors separate. On Linux, [the allocation interfaces](https://man7.org/linux/man-pages/man3/malloc.3.html) include `calloc`, which receives a count and an element size and checks their product for overflow. A call to `malloc` receives a single size. If the decoder has already reduced 65,536 to zero, a function receiving that zero cannot reconstruct the lost bit. Even a correctly computed request can fail if memory is unavailable. The decoder must check the allocation result before storing samples.
 
+We can also work backward from a fixed allocation. Let $L$ be the usable byte limit after reserving any header space, $H$ the required number of rows and $b$ the number of bytes per pixel. All three are integers, with $L$ nonnegative and $H$ and $b$ positive. For tightly packed rows of equal width $W$ in pixels, each row consumes $Wb$ bytes. The allocation condition is
+
+$$
+H W b \le L.
+$$
+
+If we hold the height fixed, a single row may consume at most $\lfloor L/H\rfloor$ bytes. The floor brackets mean the greatest integer at or below the quotient. The discarded bytes cannot pay for one more byte in **every** row. Divide this row budget by $b$ and discard any fraction of a pixel. The greatest admissible width $W_{\max}$ is
+
+$$
+W_{\max} =
+\left\lfloor \frac{\lfloor L/H\rfloor}{b} \right\rfloor .
+$$
+
+At 100 rows and 60,000 bytes, each row can use 600 bytes. RGB at three bytes per pixel gives a limit of 200 pixels. At width 201 the extra column costs 300 bytes because it contains one three-byte pixel in each of 100 rows. The two divisions avoid forming even the intermediate product $Hb$ in the narrow field. A limit of zero means that no positive width works. The next layout changes the calculation because a fraction of a byte can be useful within a row.
+
 ## Row padding changes the size of a packed image
 
 The first mountain used just black and white. With one bit per pixel, 32 pixels fit into four bytes. Each of 32 rows costs four bytes, giving 128 bytes for the complete raster. We saved a factor of eight at the price of giving up the intermediate shades.
@@ -196,6 +211,25 @@ With each row aligned to a byte, increasing the width from 32 to 33 adds a byte 
 This is the rule used by the [raw PBM image format](https://netpbm.sourceforge.net/doc/pbm.html). It assigns one bit to each black or white pixel and fills the last byte of each row out to a full byte. The specification even settles the direction within each byte. The first pixel in a group uses the place of greatest weight. Our earlier fragment with a single black pixel at the left edge, `10000000`, is an example. At a width of 33, the final byte in a row has only that first place available for picture information.
 
 A reliable procedure for this layout is to divide one row's bit count by eight, add a whole byte if any bits remain, and only then multiply by the number of rows. Rounding once for the whole picture gives the wrong answer whenever small unused spaces belonging to different rows could have shared a byte on paper but cannot share one in the file.
+
+To quantify the effect, keep $W$ pixels per row and $H$ rows. Let $d$ be the positive integer number of bits per pixel, with no gaps between pixels in a row. The ceiling $\lceil x\rceil$ rounds a real number $x$ up to the smallest integer at least that large. A partial byte still consumes one byte. Dividing $Wd$ bits by eight bits per byte and rounding up therefore gives the row stride $S$ in bytes. Write $A$ for the byte count with aligned rows and $C$ for the count with continuous packing. Both exclude the header.
+
+$$
+S=\left\lceil\frac{Wd}{8}\right\rceil,
+\qquad A=HS.
+$$
+
+$$
+C=\left\lceil\frac{HWd}{8}\right\rceil.
+$$
+
+The placement of the ceiling determines how often we pay for rounding. To isolate that cost, let $p=8S-Wd$ be the number of unused bits per aligned row, from zero through seven. The aligned raster contains $8A$ bits, of which $Hp$ are unused. Continuous packing can release one whole byte for every eight of those unused bits. Any leftover fraction still occupies space in the last byte. Thus
+
+$$
+A-C=\left\lfloor\frac{Hp}{8}\right\rfloor.
+$$
+
+For 33 one-bit pixels, $p=40-33=7$. One row saves no whole byte. Two rows save one byte because 14 unused bits can release eight and leave six. At 32 rows the saving is exactly 28 bytes. The greatest possible saving at any fixed height is $\lfloor 7H/8\rfloor$ bytes, attained by these rows because each leaves seven bits unused.
 
 ## Locating and changing one packed pixel
 
@@ -397,6 +431,16 @@ Suppose the byte at 511 has value 1. The decoder saves that value and marks a ha
 | 2,048 | 1,024 | No |
 
 For each row of the table, twice the number of finished samples plus one if a high byte is pending equals the number of raster bytes received. The final 13 bytes finish one pending sample and supply six more pairs. If only 12 arrive before end of file, the decoder has 1,023 complete samples and the high byte of the last pixel. Guessing a low byte of zero would turn missing information into an apparently valid value. The decoder must track whether a half sample exists even when its saved high byte happens to be zero.
+
+There is a way to predict which reads will split a sample before examining a single pixel. Let $B$ be the fixed number of bytes per full read from the start of the file, $h$ the header length in bytes and $s$ the number of bytes per sample, all positive integers. Number full reads $k=1,2,\ldots$ and consider boundaries inside the raster. After $k$ reads, $kB-h$ raster bytes have arrived. Divide by $s$ and call the quotient $n_k$ and the remainder $r_k$. The subscript identifies the read boundary.
+
+$$
+kB-h=s n_k+r_k,\qquad 0\le r_k<s.
+$$
+
+Here $n_k$ counts finished samples, and $r_k$ counts bytes already received for the next one. A boundary is clean exactly when the remainder is zero. For $B=512$, $h=13$ and $s=2$, an even number minus an odd number is always odd. Every interior boundary leaves one byte pending.
+
+Now choose $B=511$. At the first boundary, $511-13=498$ gives 249 complete samples. At the second, $1022-13=1009$ gives 504 complete samples and one pending byte. The remainder alternates because each new delivery has odd length. If the decoder instead consumes the 13-byte header separately, then starts full 512-byte reads at the raster, every such read contains 256 complete samples. A short read can still break that alignment. In that case replace $kB$ by the actual cumulative byte count, including the header.
 
 ## Interpreting the same byte as a pixel or a character
 

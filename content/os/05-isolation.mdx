@@ -86,6 +86,16 @@ The player changes byte 176,127 to 55. The editor's 3 at byte 86,015 survives. N
 
 This boundary matters even for a program reading a single number. Suppose it obtains a two-byte value by reading one byte at 32,767 and a second at 32,768. The first read can succeed while the second fails. Knowing that a range starts at a readable address is insufficient to establish that the whole range can be read.
 
+For a longer read, count the virtual pages whose permissions matter. Let $B$ be the page size in bytes and $d$ the byte offset of the first byte, with $0\le d\lt B$. Let $L$ be the number of consecutive bytes to read, a positive integer. Assume the address range does not wrap. Measure distances from the beginning of the first page. The first byte is at $d$, so the last byte is at $d+L-1$. There are only $L-1$ steps between them.
+
+Dividing that last position by $B$ counts how many page boundaries the read crosses once we discard the fraction. The floor brackets $\lfloor u\rfloor$ mean the largest integer no greater than the number $u$. Add one for the starting page to get the page count $n$.
+
+$$
+n=1+\left\lfloor\frac{d+L-1}{B}\right\rfloor
+$$
+
+At $B=4096$ and $d=4095$, a one-byte read ends at 4095, still on the first page. Two bytes end at 4096, on the next page. Even a full 4,096-byte read starting at offset 1 spans two pages. Starting at offset 0 instead gives $1+\lfloor4095/4096\rfloor=1$. Dropping the minus one would falsely require permission on a page we never touch. A zero-length range touches zero pages and must be handled separately. The count concerns coverage. A CPU may already have some or all of the translations cached.
+
 ## How the CPU checks a memory write
 
 A mapping protects memory only if an application cannot change the translation rules on its own. The CPU distinguishes two levels of authority for this purpose.
@@ -132,6 +142,19 @@ Why restrict the parent too? If it could keep writing to frame 20 while the chil
 The kernel keeps enough information to distinguish a temporarily protected private page from one that must always remain read-only. On the child's fault it checks that policy. In this example both mappings are still live. The kernel allocates frame 81, copies all 4,096 bytes, updates the child's mapping and invalidates the obsolete translation. Only then can the processor retry the original store. The single changed byte now occupies physical address `81 × 4,096 + 4,095 = 335,871`. A second store to the same writable page needs no further copy.
 
 A simple implementation counts the live mappings to each frame. Frame 20 goes from one to two mappings at creation, then back to one when the child gets its copy. If the child exits without writing, no second data frame is needed for this page. [MIT's xv6 copy-on-write exercise](https://pdos.csail.mit.edu/6.1810/2023/labs/cow.html) specifies this counting scheme and the failure case when allocation fails. The teaching kernel terminates the faulting process in that case. Linux has its own memory management policies. In either system allowing the failed store to modify the shared frame would break the promised isolation.
+
+To calculate the physical cost, take $N$ distinct resident data pages of $B$ bytes each. The parent keeps all its mappings and never writes. The child writes to $D$ distinct pages, with $0\le D\le N$. Assume no eviction, no other sharers and exactly one new frame on the first child write to each of those pages. Count the bytes $M$ occupied by the data frames of both processes together, excluding page tables and kernel bookkeeping.
+
+The $N-D$ untouched pages still cost one frame each. Each of the $D$ modified pages costs two frames, one holding each version. Multiplying frame counts by bytes per frame gives
+
+$$
+\begin{aligned}
+M &= B[(N-D)+2D] \\
+  &= B(N+D).
+\end{aligned}
+$$
+
+An immediate full copy would occupy $2BN$ bytes. Subtracting $M$ leaves $B(N-D)$ bytes saved. For $N=100$, $B=4096$ and $D=3$, the processes hold 103 distinct frames or 421,888 bytes. They save 97 frames or 397,312 bytes. Three one-byte stores in the same page give $D=1$ instead, adding just 4,096 bytes to the original allocation. Once $D=N$, the saving in data frames vanishes even though the copies were spread over time.
 
 ## Granting read access to a selected file
 

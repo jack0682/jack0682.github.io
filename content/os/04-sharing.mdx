@@ -213,6 +213,20 @@ At 4 ms the player has used half the CPU time for the batch. The device has rece
 
 Change only the extra thread's priority to 50. It joins the queue behind audio. Audio finishes at 5 ms with 48 old frames left. The extra job then runs until 6.5 ms. Drawing still finishes at 10.5 ms. The two schedules use exactly the same CPU time and even finish the last job together, yet only one delivers uninterrupted sound.
 
+We can calculate exactly how much time the extra thread may take away from audio. Start the clock with $q$ frames in the queue, draining at a constant rate $r$ in frames per millisecond. Let $t$ be the time until audio becomes ready, $c$ the CPU time it needs and $I$ the total time it spends ready but off the core before completion. All three times are nonnegative and measured in milliseconds. With no blocking or delivery cost, the batch arrives at $t+c+I$. The device needs $r$ times that many frames by then.
+
+$$
+r(t+c+I)\le q
+$$
+
+Equality means delivery at the deadline. Dividing both sides by the positive rate $r$ converts frames to milliseconds and preserves the inequality. Subtracting the unavoidable $t+c$ leaves the time available for interference.
+
+$$
+I\le \frac{q}{r}-t-c
+$$
+
+Here $288/48-3-2=1$ ms. Any number of interruptions totaling exactly 1 ms fits. The 1.5 ms interruption exceeds the limit by 0.5 ms. Keeping that schedule would require at least $48\times6.5=312$ initial frames. If readiness slips to 5 ms with the original queue, the bound becomes $-1$ ms. No nonnegative wait can satisfy it. Changing priority alone cannot recover that millisecond.
+
 ## Average CPU demand and individual deadlines
 
 The player will have to refill the queue again and again. Over a full second of playback, 100 groups of 10 ms supply exactly one second of new music. At 2 ms of CPU time per group, the player needs `100 × 2 = 200` ms of the core’s time to replace everything the device plays in that second.
@@ -283,6 +297,20 @@ Use two totals that start at zero. Let `P` count complete frames published and `
 In the last row both positions are exactly where they were two rows earlier. Only the totals distinguish the two states. Another design keeps just the two positions and leaves one slot unused. A four-place array then holds three frames. A write that would advance the write position onto the read position must wait.
 
 Return to 960 places and take `P = 900`, `R = 612`. The 288 unread frames occupy places 613 through 900. There is room for `960 − 288 = 672`. A 480-frame batch fits, but only 60 places remain at the end of the array. Copy 60 frames to places 901–960 and 420 to places 1–420. With no intervening reads, publishing `P = 1380` leaves 768 available and the next write at place 421.
+
+There are two separate limits on a batch of $L$ whole frames. Subtract the unread count from capacity $N$ to get the total free space $F$. In the version that uses every slot, accept a batch only if its length satisfies both bounds below.
+
+$$
+F=N-(P-R),\qquad 0\le L\le F
+$$
+
+The second limit concerns the first contiguous copy. Count from zero for the array index $i=P\bmod N$, where $\bmod$ takes the remainder. The table calls this place $i+1$. From index $i$ through $N-1$ there are $N-i$ slots. The first copy length $a$ is the smaller of that count and the batch length. The second length $b$ accounts for everything left.
+
+$$
+a=\min(L,N-i),\qquad b=L-a
+$$
+
+With $i=900$, up to 60 frames fit in a single copy. At $L=672$, the two copies take 60 and 612 slots, ending just before place 613. Trying $L=673$ would still produce two plausible lengths, 60 and 613. The second would erase the oldest unread frame. This is why the free-space check comes first.
 
 Now suppose one software thread produces frames and another consumes them. Advancing `P` before finishing both copies could expose 420 old frames as new data. Advancing `R` too early could let the producer overwrite data still being read. A straightforward implementation holds the same lock through the count check, copy and counter update on each side. A different approach uses special operations on the counters to order memory accesses. A **release** store of the new write position follows the data writes. An **acquire** load that observes that publication lets the consumer safely read those writes. Safe reuse requires ordering in the other direction as well. The [Linux circular buffer documentation](https://docs.kernel.org/core-api/circular-buffers.html) shows how a single producer and a single consumer implement these rules with a reserved slot. This software example leaves out the additional rules for transferring data directly to a device.
 
