@@ -28,6 +28,9 @@ export function Prose({
         // h4 previously read as bold body text) — restores a 4th level.
         "[&_h4]:text-[1.125em]",
         "prose-p:text-[var(--color-ink)]/90 prose-p:leading-relaxed",
+        "prose-p:text-justify prose-p:hyphens-auto prose-p:wrap-anywhere",
+        "prose-li:text-justify prose-li:hyphens-auto prose-li:wrap-anywhere",
+        "prose-code:hyphens-none",
         "prose-strong:text-[var(--color-ink)]",
         "prose-a:text-[var(--color-accent)] prose-a:decoration-[var(--color-accent)]/30 hover:prose-a:decoration-[var(--color-accent)]",
         "prose-code:text-[var(--color-ink)] prose-code:bg-[var(--color-rule)]/40 prose-code:rounded prose-code:px-1 prose-code:py-0.5 prose-code:font-mono prose-code:text-[0.9em]",
