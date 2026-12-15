@@ -150,6 +150,26 @@ Each extra byte multiplies the number of possible values by 256. A single RGB pi
 
 All these estimates depend on keeping a fixed amount of space for each pixel and storing every pixel. A format that records a long stretch of sky once along with a repetition count would need a different calculation. A solid sky and a field of finely scattered stars could then have different costs despite having identical dimensions. In the rest of this lesson we will keep the simpler arrangement so that we can predict exact positions.
 
+## Checking the size before allocating memory
+
+A decoder that holds a whole raster in memory must calculate its size **before** asking for the space. This calculation has a width of its own. To see the consequence, suppose the decoder uses an unsigned 16-bit count for the size in bytes. Each of the two bytes has 256 possibilities, so the largest count is 256 × 256 − 1 = 65,535. Assume a calculation stored in this field keeps the low 16 bits. We chose a small field to make the limit visible.
+
+Try a 256 by 256 image with one byte per pixel. Both dimensions fit in the count field. A row also fits. The exact product is 65,536 bytes. In binary this is a single one followed by sixteen zeros. After the decoder stores the product in its size field, the count is zero. Checking that stored number against a memory budget of 60,000 bytes would approve a picture that exceeds the budget by 5,536 bytes.
+
+The decoder can decide whether the product fits **without forming it**. Suppose it has already checked that both dimensions are positive and the input numbers themselves fit. Divide the allowed number of bytes by the number of bytes in one row and keep the whole part of the quotient. The result is the largest number of complete rows that fit. Every additional row needs another full row's worth of space.
+
+| Byte limit | Bytes per row | Whole rows | Bytes left |
+| --- | --- | --- | --- |
+| 65,535 | 256 | 255 | 255 |
+| 60,000 | 256 | 234 | 96 |
+| 60,000 | 768 | 78 | 96 |
+
+For the second row of the table, 234 × 256 = 59,904. The next row would take the total to 60,160. A height of 234 passes and a height of 235 fails. Converting to three bytes per pixel gives the last row of the table. We must check the layout we actually intend to allocate. The same 256 by 100 picture fits as grayscale and exceeds the budget as RGB.
+
+Here is the complete order for a tightly packed output made of whole bytes. Take the smaller of the memory budget and the largest count we can represent as the limit. First check that the width fits within that limit divided by the positive bytes per pixel. Only then multiply to obtain the row size. Apply the same test to height using that row size. If the header must also occupy this allocation, check that it fits and subtract its length from the limit **before** either test.
+
+There is a practical reason for keeping the factors separate. On Linux, [the allocation interfaces](https://man7.org/linux/man-pages/man3/malloc.3.html) include `calloc`, which receives a count and an element size and checks their product for overflow. A call to `malloc` receives a single size. If the decoder has already reduced 65,536 to zero, a function receiving that zero cannot reconstruct the lost bit. Even a correctly computed request can fail if memory is unavailable. The decoder must check the allocation result before storing samples.
+
 ## Row padding changes the size of a packed image
 
 The first mountain used just black and white. With one bit per pixel, 32 pixels fit into four bytes. Each of 32 rows costs four bytes, giving 128 bytes for the complete raster. We saved a factor of eight at the price of giving up the intermediate shades.
@@ -176,6 +196,24 @@ With each row aligned to a byte, increasing the width from 32 to 33 adds a byte 
 This is the rule used by the [raw PBM image format](https://netpbm.sourceforge.net/doc/pbm.html). It assigns one bit to each black or white pixel and fills the last byte of each row out to a full byte. The specification even settles the direction within each byte. The first pixel in a group uses the place of greatest weight. Our earlier fragment with a single black pixel at the left edge, `10000000`, is an example. At a width of 33, the final byte in a row has only that first place available for picture information.
 
 A reliable procedure for this layout is to divide one row's bit count by eight, add a whole byte if any bits remain, and only then multiply by the number of rows. Rounding once for the whole picture gives the wrong answer whenever small unused spaces belonging to different rows could have shared a byte on paper but cannot share one in the file.
+
+## Locating and changing one packed pixel
+
+The **row stride** is the distance in bytes between the starts of successive rows in a byte-aligned layout. For the 33-pixel PBM image the stride is five bytes. We can now find a pixel without decoding any of the preceding rows. Number rows and columns from zero. We will measure offsets from the start of the raster.
+
+Take row 2, column 10. Two rows account for 2 × 5 = 10 bytes. Within the row, 10 = 1 × 8 + 2. The quotient selects byte 1 in that row. The remainder selects position 2 from the left within the byte. Together these give raster byte 11, and the bit has weight 32 because the weights from the left start at 128, 64 and 32.
+
+Suppose byte 11 contains `01010001`. This byte stores columns 8 through 15, so our pixel is white. To turn it black, the editor must change the third bit and preserve the other seven. A **mask** is a pattern that selects positions for a bit operation. Here the mask has a single one at weight 32. The bitwise OR operation sets each result bit if either input has a one there.
+
+```text
+stored     01010001    81
+mask       00100000    32
+OR result  01110001   113
+```
+
+Applying the same mask again leaves 113 unchanged. Adding 32 again would give 145, or `10010001`. The carry would turn column 8 black and turn columns 9 and 10 white. Addition happened to produce the right answer the first time because the selected bit was zero. OR expresses the intended rule for either starting state. To make that pixel white, use bitwise AND with `11011111`. AND keeps a one only where both inputs have a one, so the zero in the mask clears exactly the selected bit.
+
+The final column exposes a separate check. Column 32 occupies the top bit of byte 14 in row 2. Column 33 would select another bit in that same byte. Its byte offset is within the allocation, yet it refers to padding. A decoder must test the column against the width and the row against the height before translating either to an offset. For the same reason, the last byte of a row could be `10000000` or `11111111` and describe the same black pixel. Comparing entire rasters byte for byte can report a difference that will never appear on screen.
 
 ## Decimal and binary size units, kB and KiB
 
@@ -232,6 +270,16 @@ The total file size is 13 + 1,024 = **1,037 B**. A program that reserves 1 KiB f
 
 The number thirteen belongs to these exact lines. A longer width, a comment or a different legal arrangement of spaces can change the header length. A reader for general PGM files must find the end of the header by following the format. It cannot simply skip thirteen bytes in every picture.
 
+### Reading the header when a number spans two buffers
+
+Consider a decoder that reads just seven bytes at a time. The first delivery contains `P5`, a line feed, `32`, a space and the digit `3`. At file offset 6, the decoder knows it is reading the height. It has seen one digit and holds the partial value 3. Only the next delivery tells it whether 3 is the entire height.
+
+A decimal reader uses the rule **new value = old value × 10 + digit**. For each digit it moves the previous value one decimal place left before adding the new units. The first byte of the next delivery is `2`. The reader obtains 3 × 10 + 2 = 32. The line feed that follows completes the field. For the maximum it goes through 2, 25 and 255. The next line feed switches the reader to raster mode. The last byte of this second delivery already belongs to the first pixel.
+
+Even before the dimensions are available, the reader needs a way to check its arithmetic. Suppose this reader accepts dimensions up to 65,535. Split that limit into 6,553 tens and 5 units. A partial value below 6,553 can accept any next digit. At 6,553 the largest acceptable next digit is 5. Above 6,553 any additional digit would exceed the limit. Thus `65536` fails as soon as the reader sees the 6 at the end, while the exact value is still available for a useful error report.
+
+The reader carries three pieces of information across the first buffer boundary here. It remembers the field being read, its partial value and whether the field has any digits yet. The last distinction matters because an empty field and a field containing `0` can both leave an accumulator at zero. The grammar determines whether a field is complete. The range check determines whether its value is permitted.
+
 ## Locating the first missing pixel in a truncated file
 
 A file is **truncated** when it has been shortened. Suppose a copy operation preserves only the first 1,024 bytes of our 1,037-byte file. The header is intact, so the decoder still expects 32 rows of 32 one-byte samples.
@@ -279,6 +327,41 @@ The operating system successfully transferred all 1,024 bytes in the copy. Only 
 
 A viewer may fill the missing area with gray and display a warning. The gray pixels are substitutes. To see why exact recovery is impossible from this copy alone, consider two original images that differ only in the bottom right pixel. Removing the final 13 bytes from each produces identical files. No decoder can determine which of the two originals produced the copy.
 
+## Reading one row at a specified offset
+
+A previewer may want the bottom row while another part of the program continues to read from the top. The bottom row begins at file offset 13 + 31 × 32 = 1,005. Its 32 bytes have offsets 1,005 through 1,036. A convenient way to write this interval is `[1005, 1037)`. The square bracket includes the start, the parenthesis excludes the end, and subtracting the endpoints gives the length. An empty interval such as `[1037, 1037)` then has length zero without a special rule.
+
+Suppose the sequential reader has already consumed the first 512 bytes. On Linux, [`pread`](https://man7.org/linux/man-pages/man2/pread.2.html) lets the previewer name the starting offset for a read on a seekable file. It leaves the current position in the open file description at 512. Moving the shared position to 1,005 and then calling `read` would involve two operations. A sequential read between them would start at the wrong place and also change where the previewer's read begins.
+
+Consider a possible run on the complete file in which the first positioned read supplies only 19 bytes. The previewer keeps a count called `done`, initially zero. Each time it asks for `32 − done` bytes, starting at file offset `1005 + done` and placing the first returned byte at index `done` of its own 32-byte buffer.
+
+| Before the call | File start | Buffer start | Requested | Returned |
+| --- | --- | --- | --- | --- |
+| 0 B filled | 1,005 | 0 | 32 B | 19 B |
+| 19 B filled | 1,024 | 19 | 13 B | 13 B |
+
+After either successful transfer, the first `done` bytes of the buffer must equal the `done` consecutive bytes of the row starting at 1,005. This property, required before and after every step, is an **invariant**. It tells us why both starting positions must move. Advancing just the file position would overwrite the first 13 pixels with the last 13. Advancing just the buffer position would duplicate the first 13 pixels at the end of the row. In both faulty versions the final count would still be 32.
+
+On the truncated copy the second call returns zero, leaving `done` at 19. A loop that merely adds zero and asks again would repeat forever on this unchanged file. The previewer can instead report that the first missing pixel is in column 19. A return of −1 indicates an error in this interface and must be handled before adding anything to the count. On the complete file, once `done` reaches 32, the row is ready. No additional read is needed to prove that this row exists.
+
+The unchanged-file assumption matters. A positioned read isolates the choice of offset. If a writer changes the file in place between calls, the first 19 bytes may come from one version and the last 13 from another. A previewer that requires one consistent version needs a separate agreement with the writer. One such agreement is to finish a new file separately, replace the name and leave previously opened versions untouched, as in the document example in [Lesson 7](/os/a-document-from-key-to-disk/).
+
+### Thirteen zero bytes and a short file
+
+Suppose a repair tool takes our 1,024-byte copy and successfully extends it to 1,037 bytes using [Linux `ftruncate`](https://man7.org/linux/man-pages/man2/truncate.2.html). The extended region reads back as bytes with value zero. The system has supplied a defined value for the new positions. It had no source from which to recover the original shades.
+
+Compare the result of asking for 13 bytes at offset 1,024 on three files, assuming successful reads that deliver all available bytes up to the request.
+
+| File | Return count | Newly supplied values |
+| --- | --- | --- |
+| Short copy | 0 | None |
+| Extended copy | 13 | Thirteen zeros |
+| Original ending in 13 black pixels | 13 | Thirteen zeros |
+
+For the first file it would be a mistake even to examine the first byte of the destination as evidence of a pixel. For the other two, a raw PGM viewer draws thirteen black pixels. Given identical earlier bytes, those two files pass exactly the same format and size checks. To distinguish an intentional run of black pixels from this repair, we would need independent information about the original.
+
+Logical size and storage allocation can also differ. For example, a program can [seek beyond the end of a regular file](https://man7.org/linux/man-pages/man2/lseek.2.html) and then write a byte. The seek alone leaves the file size unchanged. The successful write extends it, and the gap reads as zeros. A filesystem may leave some of that gap without dedicated data blocks, a region called a **hole**. Whether the filesystem allocated blocks for the gap cannot be inferred from the returned zeros. The decoder's offset arithmetic uses the logical length in either case.
+
 ## Changing the PGM maximum from 255 to 256 doubles the raster
 
 In a raw PGM file, the maximum sample value in the header determines the width of every stored sample. Changing `255` to `256` keeps the header at 13 bytes because both numbers have three decimal digits. It changes the size of the raster even if all the pixels still have values below 256.
@@ -296,6 +379,24 @@ The raw PGM format specifies storage in whole bytes per sample. A maximum below 
 The middle row shows the size with nine-bit packing for comparison. A raw PGM decoder uses the last row for a maximum of 256. The complete new file therefore takes 13 + 2,048 = 2,061 bytes. Changing only the header in the old file would leave half the expected raster data missing. Even the first pixel could be wrong. If the first two old pixels have values 0 and 90, the decoder combines them into one sample with value 0 × 256 + 90 = 90. It should have read 0 for the first pixel.
 
 This also explains why measuring the length of a file can tell us only so much. A 2,048-byte raster could equally well describe a 64 by 32 picture with one byte per sample. To set aside space for the displayed picture, the player needs to know the dimensions and the representation it will use in memory. To copy the file unchanged it can simply keep passing along each group of bytes it receives.
+
+### Finishing a two-byte sample across a read boundary
+
+Keep the 512-byte input buffer and the new maximum of 256. The header occupies offsets 0 through 12, so the first sample starts at odd offset 13. Each sample occupies two bytes, the first at an odd offset and the second at the following even offset. Each full delivery starting at a multiple of 512 therefore ends with the first byte of a pair. Enlarging that buffer to 1,024 bytes would leave the same problem.
+
+After the first read, 499 raster bytes give 249 complete samples and one high byte. Sample 249 is at row 7, column 25 because 249 = 7 × 32 + 25. Its bytes are at file offsets 13 + 2 × 249 = 511 and 512. They occupy the last buffer position on one call and the first on the next.
+
+Suppose the byte at 511 has value 1. The decoder saves that value and marks a half-finished sample. The next byte determines whether the sample is legal. A low byte of 0 produces 256, exactly the maximum. A low byte of 1 produces 257. That pair fits perfectly into two bytes but violates this image's stated range. A decoder checking the format can identify the offending sample at offset 511 even though it discovered the error at 512.
+
+| Raster bytes received | Finished samples | High byte pending |
+| --- | --- | --- |
+| 499 | 249 | Yes |
+| 1,011 | 505 | Yes |
+| 1,523 | 761 | Yes |
+| 2,035 | 1,017 | Yes |
+| 2,048 | 1,024 | No |
+
+For each row of the table, twice the number of finished samples plus one if a high byte is pending equals the number of raster bytes received. The final 13 bytes finish one pending sample and supply six more pairs. If only 12 arrive before end of file, the decoder has 1,023 complete samples and the high byte of the last pixel. Guessing a low byte of zero would turn missing information into an apparently valid value. The decoder must track whether a half sample exists even when its saved high byte happens to be zero.
 
 ## Interpreting the same byte as a pixel or a character
 

@@ -84,6 +84,26 @@ A program’s **state** is the information it holds that can affect its next act
 
 In an editor, the current text, insertion position and selected range are all part of the state that determines the next edit.
 
+### Pausing the CPU in the middle of the addition
+
+Look closely at the calculator just after you press `=`. It already has 12 and 3 in memory. To see how a CPU can carry out the addition, use a small hypothetical processor. It has two **registers**, R and S, tiny storage locations inside the processor that its arithmetic instructions can use directly. A third register called the **program counter** records where execution should continue. We will identify instructions by their numbers in a list. A real processor uses locations in memory.
+
+Our calculator has prepared a place in memory for the result, initially zero. In the table, each row describes the state **after** the instruction has finished. A dash means that we do not depend on the previous value. The last column tells us which instruction will run when the calculator next has the CPU.
+
+| Instruction completed | R | S | Result in memory | Next instruction |
+| --- | --- | --- | --- | --- |
+| None yet | — | — | 0 | 1 |
+| 1. Load the first number into R | 12 | — | 0 | 2 |
+| 2. Load the second number into S | 12 | 3 | 0 | 3 |
+| 3. Add R and S, keeping the sum in R | 15 | 3 | 0 | 4 |
+| 4. Store R in the result location | 15 | 3 | 15 | 5 |
+
+After instruction 3 the CPU has computed the sum. A separate instruction that reads the result location in memory at this instant would still find zero. Only instruction 4 copies the sum there. Later instructions will convert 15 to two visible digits and request a change to the display. The calculation, the memory update and the drawing can each finish at a different time.
+
+Suppose the operating system gives the editor a turn immediately after instruction 3. The editor needs the same physical registers. It puts the length of `12+3=`, which is 5, in R. If the calculator simply resumed at instruction 4 now, it would store 5. If we restored R and S to 15 and 3 but resumed at instruction 3, it would add 3 again and store 18. The correct result requires restoring both the working values and the exact point of resumption.
+
+The processor and operating system cooperate to preserve the state needed to continue execution. In our model they save R = 15, S = 3 and next instruction = 4 in memory reserved for the calculator. Before the calculator resumes they restore those values. The editor has a separate saved state. Switching from one such execution state to another is a **context switch**. The calculator can keep its existing memory throughout the switch. Copying every character of the editor’s document on each turn would do nothing to solve the register problem. [The OSTEP chapter on CPU mechanisms](https://pages.cs.wisc.edu/~remzi/OSTEP/cpu-mechanisms.pdf) traces the division of work between hardware and the operating system on a real machine.
+
 ## How selection determines insertion and replacement
 
 A **selection** is the range of text an edit will act on. Select the `O` in `COT` and type `A`. The editor replaces that one character and produces `CAT`.
@@ -112,6 +132,20 @@ Look closely at the last two rows. Both begin with the same three letters. In th
 The middle two rows reveal a different subtlety. Both finish with `CAT` and the caret just after A. Suppose the editor remembers each edit separately and you choose **Undo**, the command that reverses the most recent edit. In the second row it should return to `CT`. In the third it should restore `COT`. To do that, the editor needs some record of the change. Even a perfect picture of the finished word could not tell it which text to restore.
 
 The editor uses the text and selection to apply the next edit. It uses the undo history to restore an earlier version. Two documents with identical text and carets can therefore produce different results when you choose Undo.
+
+### Representing an edit with positions in memory
+
+An editor can store the selection as two numbers. For this example use plain English letters on one line. Count how many letters precede each gap. In `COT` the four gaps are 0 before C, 1 before O, 2 before T and 3 after T. Even an empty document has gap 0. This numbering gives us a way to represent the caret at the very end without inventing a character beyond the T.
+
+The editor remembers where a selection began, the **anchor**, and which end is moving, the **active end**. Dragging across O from left to right gives anchor 1 and active end 2. Dragging back from right to left gives anchor 2 and active end 1. Both select O. Now extend the moving end one position to the right while holding the anchor fixed. The first selection grows to include T. The second shrinks until both ends meet at 2. Direction matters for extending a selection even though it makes no difference when typing over it. The Windows [edit control’s selection interface](https://learn.microsoft.com/en-us/windows/win32/controls/em-setsel) preserves that distinction.
+
+For replacement, take the smaller position as `start` and the larger as `end`. The editor removes every letter between those gaps. The notation `[1, 2)` includes the letter starting at position 1 and stops just before the one starting at 2. This is called a **half-open range**. It makes the amount removed equal to `end − start`, including the case of an empty selection.
+
+Suppose the replacement consists of two letters, `AR`. After removing O, the surviving parts are `C` and `T`. Inserting the two letters produces `CART`. The new length is `3 − (2 − 1) + 2 = 4`. The two selection positions now coincide at `1 + 2 = 3`, just after R. The old T starts at 3 because it moved one place to the right.
+
+How could the processor do that with memory? Give this editor a row of five storage slots, each large enough for one of our letters, and a separate length. Initially slots 0, 1 and 2 contain C, O and T. The editor needs to preserve T before it writes R into slot 2. It can copy T to slot 3, put A into slot 1 and R into slot 2, then record the new length and selection. Writing AR first would destroy the only T available to copy. The wrong order would give `CARR`.
+
+Moving a longer ending requires the same care. Insert A before the O of `COT`. Moving O to slot 2 first would overwrite T. The editor can instead start at the right, moving T to 3 and then O to 2 before filling slot 1. In a long document, this simple arrangement can require moving a million letters to insert one near the beginning. An editor that reserves unused slots near the caret can often insert the next letter there without moving the entire ending. Both designs still have to honor the same selection and length rules.
 
 ## How the operating system shares resources among programs
 
@@ -186,6 +220,21 @@ The layout can change the result even when your fingers do exactly the same thin
 
 Some writing systems also let you combine several keystrokes and choose a finished piece of text. In those cases the software can keep a provisional spelling while you are still typing. Our simple A needs no such intermediate choice. The important distinction is that a report about a key and a piece of text carry different information.
 
+### How a Windows editor processes a key after you release it
+
+Consider a desktop editor written for **Win32**, a set of services Windows offers applications. Suppose the editor is busy finishing a calculation while you tap Shift and A and release both. By the time it can process your input, neither key is down. Reading the keyboard’s current physical state at that point would miss the entire word if you had typed several letters quickly enough.
+
+Windows can keep a **message** for the editor. A message is a record containing a destination, a kind of event and details specific to that event. For the letter key, those details include a **virtual-key code**, a Windows identifier for the key. The same code can participate in typing either `a` or `A`. The message kind distinguishes a press (`WM_KEYDOWN`) from a release (`WM_KEYUP`).
+
+A **thread** is one sequence of instructions the operating system can schedule for execution. In our editor, one thread created the window and handles its input. Windows puts keyboard messages for that window in the thread’s **message queue**, a collection of records waiting for processing. The thread runs a [message loop](https://learn.microsoft.com/en-us/windows/win32/winmsg/using-messages-and-message-queues), repeatedly taking a message and arranging for the appropriate window to handle it.
+
+1. The loop calls `GetMessage` to retrieve a message. As the thread reads the keyboard messages, Windows updates the key state available to it. After the Shift press and at the A press, Shift is down in that state. The later release still awaits processing. [GetKeyState](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getkeystate) lets the program check this state even when your hands have already left the keyboard.
+2. The loop calls [TranslateMessage](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-translatemessage). For the A press, our layout and the modifier state yield a separate character message, `WM_CHAR`, carrying uppercase A. Windows places that message in the queue. The original key message stays in the loop’s local `MSG` variable, where `GetMessage` copied it when it removed it from the queue.
+3. `DispatchMessage` calls the code responsible for handling the original message in its destination window. Our editor uses key messages for actions such as moving the caret with an arrow key. It leaves ordinary letter insertion to the character handler.
+4. When the loop retrieves and dispatches the character message, that handler applies the selection rule once. A program that also inserted the letter while handling the original key press would insert it twice.
+
+This account gives us two ways to explain a delay. A thread may be waiting inside `GetMessage` because no matching message is ready. Alternatively, it may be spending a long time processing a previous message while new input waits in the queue. Allocating more processor time to the waiting thread in the first case cannot produce a character. In the second case, even a running thread can leave its window unresponsive until it returns to the loop.
+
 ### From a character to a document
 
 The editor now has the incoming text `A`. It consults the current document and the selection. The document is empty, so the parts to keep on either side are both empty. Placing A between them produces a one-character document. The insertion position advances to the end of that character.
@@ -211,6 +260,14 @@ One way to choose a shade is to consider how much of each square the stroke cove
 The editor can ask for the changed part of its window to be redrawn. Something still has to combine the editor’s picture with the search window and the desktop behind them. This work is called **composition**. On Windows, for example, the [Desktop Window Manager](https://learn.microsoft.com/en-us/windows/win32/dwm/dwm-overview) can combine separately drawn windows into the image presented on the display.
 
 This explains why the computer can do useful work between the edit and the moment you see it. Preparing a window and presenting the desktop are separate operations. If several edits arrive quickly, a program can [redraw the affected area](https://learn.microsoft.com/en-us/windows/win32/learnwin32/painting-the-window) with the latest text. You might see `At` appear together even though the editor processed A first and t second.
+
+### Deciding which pixels to redraw
+
+Return to the edit from `COT` to `CART`. Suppose the line starts at horizontal pixel 20. Each character occupies an 8-pixel-wide cell, the row is 16 pixels high and all strokes fit inside their cells. Leave the blinking caret out of this calculation. The C occupies columns 20 through 27. The old O and T occupy columns 28 through 43. In the new text, A, R and T occupy columns 28 through 51. Although the final T survived the edit, the pixels at its old location now need to show R.
+
+A simple editor can mark columns 28 through 51 for repainting, a rectangle of `24 × 16 = 384` pixels. Reversing the edit also requires covering that whole rectangle. If the editor painted only the two letters O and T in the shorter version, columns 44 through 51 could keep showing a second T. Painting the background there removes the leftover image. This is a display error that could leave the stored text and the result of Copy entirely correct.
+
+Windows keeps an **update region** for a window, the area that still needs repainting. [InvalidateRect](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-invalidaterect) adds a rectangle to it. If several edits affect overlapping areas before the window handles a paint request (`WM_PAINT`), the system can accumulate the areas. The editor then draws the current document in that region. With variable letter widths or a word that wraps to a new line, the affected area may extend much farther than the characters typed.
 
 ## How focus and zoom affect the result
 

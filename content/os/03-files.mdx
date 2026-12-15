@@ -47,6 +47,18 @@ When you open a folder and see its contents appear, the program has already done
 
 The [textbook chapter *Files and Directories*](https://pages.cs.wisc.edu/~remzi/OSTEP/file-intro.pdf) explains how a directory entry associates a name with a reference to a file. Renaming `lake.jpg` to `dawn.jpg` in Pictures changes the name used for lookup. The reference can still point to the same file with the same image data.
 
+### What Linux looks up at each slash
+
+Follow the external path again, assuming ordinary directories and no symbolic links. Linux has a common layer called the [Virtual File System](https://docs.kernel.org/filesystems/vfs.html) (VFS). It provides operations such as opening a path across many different file systems. At the step from `mina` to `Travel` it already knows which directory named `mina` we mean. It needs the result of looking up the single name `Travel` inside that directory.
+
+Linux can remember the result in a **dentry**, short for directory entry. This record in memory connects a name to its parent and, for an existing file, to an **inode**. The inode represents the file or directory and carries information such as its type, permissions and size. The same name under a different parent requires a different lookup. A cached answer for `lake.jpg` in Pictures says nothing about `lake.jpg` in Backup.
+
+The [directory entry cache](https://docs.kernel.org/filesystems/path-lookup.html) can also remember an unsuccessful lookup. A *negative dentry* has no inode attached. Suppose a viewer looks for `lake.jpg` in Backup just before the copy starts. A local file system can use the negative result to answer a second lookup quickly. Creating the file changes that result. Linux can attach the new inode to the dentry. The cache has to track changes in the directory even when no one has read any image bytes yet.
+
+At `Travel` there is an additional step. To **mount** a file system is to make its contents accessible at a chosen directory. While the drive is [mounted there](https://man7.org/linux/man-pages/man8/mount.8.html), Linux continues the search for `Backup` in the external file system’s root directory. Any contents of the underlying laptop directory are hidden through this path. Suppose the laptop already had its own `Travel/Backup` directory. After a normal unmount, a program creating a new file through that same path could succeed and leave the result on the laptop.
+
+Several [path resolution errors](https://man7.org/linux/man-pages/man7/path_resolution.7.html) distinguish where the search stopped. A missing `Backup` gives `ENOENT`. A regular file called `Backup` with another component still to look up gives `ENOTDIR`. Without permission to search `Travel`, the program can get `EACCES` before learning whether `Backup` exists. None of these cases requires the operating system to interpret a JPEG header.
+
 ## File contents, byte order and length
 
 A file’s length counts the bytes in its contents. An empty file has length zero and can already have a name in a directory. To calculate the length of a text file from its text, we need to know how the editor encodes its characters.
@@ -126,7 +138,25 @@ Look closely at the surface of the hard disk. In a simplified drawing, the infor
 
 To read that part of the [spinning disk](https://pages.cs.wisc.edu/~remzi/OSTEP/file-disks.pdf), the drive first needs the head over the right track. The desired sector also has to pass under the head. Suppose the head reaches the track just as the sector slips past. The disk has to turn almost a full circle before the sector comes around again. If the next piece we need follows immediately on the same track, the drive may be able to pick it up as the disk continues to turn.
 
+### Estimating the cost of a scattered read
+
+For a drive turning at 7,200 revolutions per minute, dividing by 60 gives 120 turns per second. A turn takes `1 / 120` second, about 8.33 milliseconds (ms). If the sector is equally likely to be anywhere around the track when the head arrives, the average rotational wait is half a turn, about 4.17 ms.
+
+Suppose moving and settling the head takes 5 ms and the drive can stream 125,000,000 bytes per second once positioned. Ignore other requests and cached data. Reading 4,096 bytes then takes about `4,096 / 125,000,000 × 1,000 = 0.033` ms of transfer time. Adding the movement and the average rotation gives about 9.2 ms. Doubling the transfer rate saves only about 0.016 ms on this request because almost all the time goes into positioning.
+
+For the whole photograph, one continuous transfer needs `2,500,000 / 125,000,000 = 0.020` second, or 20 ms. With one initial positioning delay that gives about 29.2 ms. Split the same photograph across ten distant regions that each need a fresh 5 ms movement and an independent rotational wait. The expected time becomes `10 × (5 + 4.17) + 20 = 111.7` ms. The byte count stayed constant. This calculation uses an assumed sustained rate that already accounts for routine track changes. Actual drives can rearrange pending requests, and their transfer rates vary with location.
+
 The drive contains electronics called a **controller** that handle details such as positioning the head. The computer can ask for data in numbered units called **blocks**. Each holds a fixed number of bytes on a given drive. The controller works out how to obtain the data for a particular block. A block number is useful even on an SSD, whose controller can find the data in flash cells. A shared way to number units of storage allows much of the operating system to work with either drive.
+
+### How an SSD can move data while keeping a block number stable
+
+Consider a simplified [flash translation layer](https://pages.cs.wisc.edu/~remzi/OSTEP/file-ssd.pdf), the part of the SSD controller that maps the numbers used by the computer to locations inside the chips. Let each numbered unit visible to the computer fit one flash **page**, a unit the chip can program. Programming records new data in an erased page. Erasing is coarser. It clears an entire group of pages together, called an **erase block**.
+
+Suppose the computer’s unit 80 maps to flash page 12. Pages 13, 14 and 15 share its erase block and contain other current data. The computer sends replacement data for unit 80. Erasing that group immediately would destroy three unrelated pages. The controller can program an available erased page 40, change its table entry for 80 from 12 to 40 and mark page 12 obsolete. Reading unit 80 now retrieves the replacement. The chip may still contain the old bits in page 12.
+
+To reuse the group later, the controller can copy pages 13 through 15 elsewhere, update their mappings and erase all four original pages. This work is called **garbage collection**. It consumes three free pages to produce four erased ones here, a net gain of one. If all four pages had become obsolete first, the same erase would have freed four pages without copying any. Two writes of equal size can generate different amounts of work inside an SSD.
+
+### Connecting positions in the file to positions on a drive
 
 A byte offset identifies a position relative to the beginning of a file. A block number identifies storage on a particular drive. Both `note.txt` and `lake.jpg` have an offset zero. To locate the first byte of each, the operating system needs the mapping for that file.
 
@@ -153,6 +183,23 @@ Now suppose we copy the note to a second drive using the same four-byte model. O
 The operating system can keep recently used file data in memory for later reads. This is called **caching**. If the data from blocks 91 and 42 is already in memory and up to date, the system can supply all four bytes from memory. If only the data from block 91 is available, the system still needs to fetch data from block 42.
 
 The program makes one read request in both cases. To explain the time it takes, we need to know which data was in memory and how much work the drive had to do.
+
+### Finding a range of blocks in an ext4 file
+
+A file system can represent many consecutive blocks with a single record called an **extent**. Suppose the laptop uses ext4 with 4,096-byte file system blocks and the photograph is fully allocated. Number blocks within this file from zero. Dividing 2,500,000 by 4,096 gives 610 full blocks and 1,440 bytes left over. The last partial block still needs a place, so we need 611 blocks in total.
+
+Here is one possible layout using the [ext4 extent format](https://docs.kernel.org/filesystems/ext4/ifork.html). Each row describes one run of data. The last column is computed from the first three.
+
+| First block in file | Length in blocks | First file system block | Last file system block |
+| --- | --- | --- | --- |
+| 0 | 400 | 5,000 | 5,399 |
+| 400 | 211 | 9,000 | 9,210 |
+
+In an initialized extent, `ee_block` holds the starting block within the file and `ee_len` gives the length here. Two fields, `ee_start_hi` and `ee_start_lo`, hold the high and low parts of the starting file system block number. Both high parts are zero for these small numbers. A short list like this fits inside the inode. In a larger tree, records higher in the tree direct the search to the appropriate group of extents.
+
+For a read starting at byte 1,638,398, division by 4,096 gives block 399 and remainder 4,094. Block 399 falls in the first extent, so its file system block is `5,000 + (399 − 0) = 5,399`. Take the final two bytes there. The next file block is 400. Its number lands exactly at the start of the second extent, so the next two bytes come from `9,000 + (400 − 400) = 9,000`. Merely adding one to 5,399 would direct the read outside the photograph.
+
+At the other boundary, the last byte of the photograph has offset 2,499,999. It lies in file block 610 at position 1,439, in file system block `9,000 + (610 − 400) = 9,210`. Although that block has another `4,096 − 1,440 = 2,656` bytes of capacity, a read starting one byte later is already at the end of the file. The extent locates the block. The length recorded in the inode limits what the program can read from it.
 
 ## Copying a large file with a smaller buffer
 
@@ -191,6 +238,23 @@ On Linux, a [rename preserves open handles](https://man7.org/linux/man-pages/man
 Meanwhile a second program tries to open the original path from a recent files list. It reaches Pictures and looks up `lake.jpg`. That entry is gone. The attempt fails, even as the first program continues reading the photograph. Both outcomes follow from the difference between finding a file by name and continuing to use a file already found.
 
 Take the example one step further. Suppose a camera now imports a different photograph into Pictures and gives it the newly available name `lake.jpg`. Trying the old path again will succeed. The second program will see the newly imported photograph. The first program can still read the mountain lake through its handle. A path describes a route through the directories as they stand when the system follows it. Saving the spelling of a path gives us no guarantee about what will be waiting there tomorrow.
+
+### Counting names and open handles separately
+
+Keep following the original photograph, now called `dawn.jpg`. On a local Linux file system, a program can inspect [three inode attributes](https://man7.org/linux/man-pages/man7/inode.7.html). The containing device is identified by `st_dev`, the inode number within that file system by `st_ino` and the number of hard links by `st_nlink`. Two live files on separate file systems can both have inode number 73. To compare their identities we need the device as well. Even the pair can be reused once a file has ceased to exist.
+
+Create a [hard link](https://man7.org/linux/man-pages/man2/link.2.html) called `favorite.jpg` for `dawn.jpg` in Pictures. The directory now has two names pointing to the same inode. Writing into that file through either name changes what the other name can read. Replacing just one name with a prepared new file, as in Lesson 2, would separate them. A hard link cannot reach from the laptop file system to the external file system.
+
+Keep just the one viewer open and assume the original had exactly one name before this operation. Remove the names one at a time using [unlink](https://man7.org/linux/man-pages/man2/unlink.2.html).
+
+| Step | Names remaining | Link count | Open viewer handles |
+| --- | --- | --- | --- |
+| After rename | `dawn.jpg` | 1 | 1 |
+| Add link | `dawn.jpg`, `favorite.jpg` | 2 | 1 |
+| Remove dawn | `favorite.jpg` | 1 | 1 |
+| Remove favorite | None | 0 | 1 |
+
+In the last row both name lookups fail. The viewer can still read from offset 100 through its open handle. Assuming no other references keep the file alive, closing that handle finally lets the file system reclaim the space. This explains why removing the last visible name of a large file can leave the free-space reading unchanged while a program still has it open.
 
 ## How to distinguish a separate copy from two views of one file
 

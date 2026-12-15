@@ -96,6 +96,14 @@ A **field** is a part of a record set aside for a particular item of information
 
 The **least significant bit** (LSB) is the rightmost bit, with weight 1. The **most significant bit** (MSB) is the leftmost bit of the field. In a three-bit unsigned value it has weight 4, even when its current value is `0`. Starting from `101`, clearing the LSB gives `100` (4) and clearing the MSB instead gives `001` (1).
 
+### Comparing unsigned fields without converting to decimal
+
+Compare `101000` with `100111`. The common prefix `10` contributes the same amount to both numbers. The first differing bit from the left has weight 8. The first number gains 8 there, while the second gains every lower weight, 4 + 2 + 1 = 7. The first number wins by one even in the most unfavorable arrangement of the remaining bits.
+
+This argument works at any position. Let `W` be the weight of the first difference. Every lower weight together adds up to `W − 1`. To see why, write ones in all the lower positions and add one. The carry clears those ones and reaches exactly the position with weight `W`. Subtract the one we added to recover the original sum. Even if all the lower bits favor the other number, the difference in the higher position is decisive.
+
+This gives a comparison procedure. Align the units positions, filling empty high positions with zeros. Scan from the left until a pair differs. The value with `1` in that pair is larger. Reaching the right edge with no difference means equality. Alignment matters when the widths differ. Comparing the first printed digits of `0111` and `11` directly would favor the second number. Once aligned as `0111` and `0011`, the first difference is at weight 4 and favors the first number.
+
 ## Decoding Linux file permissions
 
 Linux stores separate permission bits for the owner, the group and others. We will examine the three lowest permission bits of a regular file. These describe permissions for others.
@@ -107,6 +115,23 @@ For `101`, read and execute are set and write is clear. Adding 4 and 1 gives 5. 
 Changing the value to 3 gives `011`. Read is now clear and write is set. Execute remains set. A smaller number can grant a permission that the larger number lacked.
 
 To check a particular permission, examine its bit. The operating system's final decision also depends on which permission class applies and on other checks, such as the path permissions in [Lesson 5](/os/working-in-isolation/).
+
+### Reading the entire permission field in groups of three
+
+Place the owner, group and others fields side by side. Each group of three bits can represent exactly one digit from 0 to 7. Moving one group left multiplies every weight by 2 × 2 × 2 = 8. This is why **octal**, base eight, is convenient for permissions. The pattern `110 100 000` has octal digits `640`. Its decimal value is 6 × 64 + 4 × 8 + 0 = 416. In the following example a leading zero marks octal values as in C source code.
+
+Suppose an editor creates a new regular file, requesting mode `0666`. On Linux, assume a directory with no default access control list (ACL). The process has a **file creation mask**, or `umask`, of `0027`. Every set bit in the mask suppresses the corresponding requested permission. Compute this by inverting the mask in the nine positions of interest and applying AND from Lesson 8.
+
+| Operation | Owner | Group | Others |
+| --- | --- | --- | --- |
+| Request `0666` | `110` | `110` | `110` |
+| Mask `0027` | `000` | `010` | `111` |
+| Inverted mask | `111` | `101` | `000` |
+| Request AND inverted mask | `110` | `100` | `000` |
+
+The resulting permissions are `0640`. Group write disappeared. Group execute stayed clear even though the inverted mask has a one there. Permission to retain a bit can only help when the request includes it. Arithmetic subtraction would give octal `0637`, introducing several permissions that were never requested.
+
+The [Linux creation rule for open](https://man7.org/linux/man-pages/man2/open.2.html) applies when a file is actually created. Opening an existing file with the same arguments leaves its permissions alone. For a directory with a [default ACL](https://man7.org/linux/man-pages/man2/umask.2.html), Linux instead inherits that list and limits the inherited permissions using the requested mode. The nine-bit calculation above assumes the simpler case.
 
 ## Adding one to 011 produces two carries
 
@@ -127,6 +152,25 @@ A binary counter starts at `000`. Adding one repeatedly gives `001`, `010` and `
 Check the arithmetic by tracking the weights. The two lower positions lose 1 + 2 and the upper position gains 4. The net change is 4 − 2 − 1 = 1.
 
 In general, adding one clears all consecutive ones at the right end and sets the first zero to their left. If all bits are already one, the carry needs another position.
+
+### How a circuit adds one column
+
+A **full adder** receives three bits. Two come from the operands in its own column and one is the incoming carry from the column to its right. Call their sum `t`, which can be 0, 1, 2 or 3. The circuit produces a result bit `s` for this column and a carry `c` for the next, satisfying `t = s + 2 × c`. The factor of two comes from the weight of the next column.
+
+Add `1101` and `0111`, starting with a carry of zero. The rows run from the lowest weight to the highest.
+
+| Weight | Operand bits | Carry in | Total | Result bit | Carry out |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 1 and 1 | 0 | 2 | 0 | 1 |
+| 2 | 0 and 1 | 1 | 2 | 0 | 1 |
+| 4 | 1 and 1 | 1 | 3 | 1 | 1 |
+| 8 | 1 and 0 | 1 | 2 | 0 | 1 |
+
+Read the result bits upward to get `0100`. The last carry has weight 16. Including it gives `10100`, or 16 + 4 = 20. In the row with total 3, both outputs are one. At weight 4 that row accounts for 3 × 4 = 12 by keeping 4 and passing 8 to the next column.
+
+In a **ripple-carry adder** each column passes its carry to the next. Consider `1111 + 0001`. The lowest column generates a carry, and each remaining column has exactly one operand bit set. Each passes along whatever carry it receives. The highest result may have to wait for every preceding carry to settle.
+
+The operand bits alone tell us how each column will treat a carry. Two zeros always produce zero carry, two ones always produce one, and unequal bits pass the incoming carry through. A [carry-lookahead circuit](https://computationstructures.org/notes/tradeoffs/notes.html) uses those facts for whole groups. For two neighboring columns, a carry leaves the pair if the higher column generates one, or if it passes through a carry from the lower column. That lower carry can itself be generated locally or passed through from the input. The hardware can evaluate these conditions in parallel, trading additional logic for a shorter chain of dependent calculations.
 
 ## The range of an unsigned field
 
@@ -150,6 +194,19 @@ These ranges meet without a gap or overlap. Adding another position of weight 8 
 For *n* bits the unsigned range is **0 through 2ⁿ − 1**. There are 2ⁿ patterns and one represents zero. The [C++ working draft on unsigned integers](https://eel.is/c++draft/basic.fundamental) gives the same range for an unsigned type with *n* value bits.
 
 Adding one to `111` gives `1000`, which exceeds the three-bit range. A counter that retains only the low three bits wraps to `000`. A program that needs the exact count must detect the carry or use enough bits to hold the result.
+
+### Detecting a lost carry by comparing the sum with an operand
+
+Return to `1101 + 0111`. In a four-bit register the stored result `0100` is less than the first operand `1101`. That comparison tells us the carry was lost. It works even when the processor exposes only the low bits of the answer.
+
+Let `M` be one more than the maximum unsigned value, so `M = 16` here. Each operand `a` and `b` lies between 0 and `M − 1`. The true sum can reach at most `2M − 2`. This gives exactly two cases.
+
+- If the sum is below `M`, the stored value is `a + b`. It is at least `a` because `b` is nonnegative.
+- Otherwise one carry escapes. The stored value is `a + b − M`. Even the largest possible `b` leaves this at most `a − 1`.
+
+A strict comparison matters. When `b` is zero the result equals `a` and nothing was lost. In the [RISC-V RV32I instruction set](https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html), `ADD` writes the low 32 bits into a register. A program can retain the first operand in a different register and use `BLTU`, a branch taken when the first value compared is smaller under *unsigned* interpretation, to select an error path if the result fell below the saved operand.
+
+The same carry can extend the calculation. Split an eight-bit sum into two four-bit operations. To add `0010 1101` and `0001 0111`, add the low halves first. Store `0100` and keep the carry we detected. Add the high halves with that carry to get 2 + 1 + 1 = 4. The full result `0100 0100` is 68, matching 45 + 23. Omitting the carry produces `0011 0100`, or 52. The missing unit in the high half has weight 16 in the original number.
 
 ## Converting decimal 13 to binary in two ways
 
@@ -199,6 +256,16 @@ With three bits per value the two sequences become `101 011` and `010 111`. The 
 
 A known field width lets a reader find the boundaries between values within a record. We met a similar need in [Lesson 6](/os/file-interfaces-and-formats/). Two people can agree on what every individual piece of a file means and still need a rule for finding where the next piece begins.
 
+### Extracting a field that starts in the middle
+
+Suppose a format defines an eight-bit record as a three-bit kind, a three-bit length and two flags, in that order. The record `101 011 10` has value 174. Its length is 3. A reader that receives 174 as one integer needs to isolate the middle three positions.
+
+The two flags contribute a value from 0 through 3. Every other position has a weight divisible by four. Divide 174 by four and discard the remainder. The quotient is 43, binary `101011`. The remainder is 2, binary `10`, precisely the flags. Dividing this way performs an unsigned right shift by two places.
+
+Now divide 43 by eight. The quotient 5 is the kind, and the remainder 3 is the length. Taking this last remainder is equivalent to applying AND with `00000111` because all higher weights are multiples of eight. A program can thus shift right by two, then keep three bits using a mask.
+
+Reversing the calculation checks the boundaries. The kind has five positions below it, the length has two, and the flags start at the units place. We recover 5 × 32 + 3 × 4 + 2 = 174. Applying the three-bit mask *before* removing the flags would give `110`, or 6. This plausible but incorrect length includes both flags.
+
 ## Appending a bit and shifting left
 
 Appending `0` to the **right** of `101` gives `1010`. Every old digit moves one position to the left relative to the units place. Each weight doubles, so the value changes from 5 to 10. Appending `1` gives `1011`, which adds one more for a total of 11.
@@ -237,6 +304,20 @@ For `1011`, the four updates are 2 × 0 + 1, 2 × 1 + 0, 2 × 2 + 1 and 2 × 5 +
 
 After two bits, `10` has value 2. The two remaining bits will shift that prefix two positions left, so it will contribute 2 × 4 = 8 to the final value. The suffix `11` contributes 3. Adding 8 + 3 verifies the result.
 
+### Checking the limit before doubling
+
+Suppose a format allows lengths up to 10, written as a nonempty sequence of binary digits with leading zeros allowed. A program has four bits available for the running total. The storage limit is 15 and the format limit is 10. Both matter.
+
+Use a limit `L` and divide it by two once to get quotient `q` and remainder `r`. For each valid incoming bit `b` compare the current total `v` with `q` *before* evaluating `2 × v + b`.
+
+- Below `q`, even appending one gives at most `2 × q − 1`. The update fits.
+- Above `q`, even appending zero gives at least `2 × q + 2`. The update exceeds `L`.
+- At `q`, the only remaining choice is whether `b` exceeds `r`, because `L = 2 × q + r`.
+
+For 10 the quotient is 5 and the remainder is zero. After `101` the total is 5. Appending `0` accepts 10 and appending `1` rejects 11. For `10000` the first four digits give 8, so the reader rejects the final digit immediately. Doubling first in just four bits would have produced zero, which passes a check against 10.
+
+The reader must separately reject an empty input and any character outside `0` and `1`. If a field requires exactly four digits, it must also count them. Under the variable-length rule `00010` is a valid encoding of 2. Under the four-digit rule it fails even though every arithmetic step fits.
+
 ## Eleven bytes in a file, five bytes in a request
 
 Linux measures the [size of a regular file](https://man7.org/linux/man-pages/man7/inode.7.html) in bytes. In [Lesson 7](/os/a-document-from-key-to-disk/), `note.txt` contains `spring rain` in UTF-8 without a final newline. Each of the ten letters and the space occupies one byte, so the length is 11 bytes, binary `1011`.
@@ -261,6 +342,14 @@ Only one byte remains. The third request still asks for five bytes, but the retu
 These are possible results under the [Linux rules for reading a file](https://man7.org/linux/man-pages/man2/read.2.html). We assumed the file stayed put and the system supplied as many bytes as it could from the remaining text each time. A successful read can sometimes return fewer. The position advances by the number actually read.
 
 The first row has `0101` in three columns. They happen to be equal because the read started at zero and filled the buffer. The third row separates all three quantities. The request was 5, the result was 1 and the new offset was 11. Adding the requested count instead would incorrectly predict an offset of 15.
+
+### Keeping a requested interval inside the file
+
+Suppose a reader needs exactly five bytes starting at offset 8. The first would be at 8 and the last at 12. Write the requested interval as `[8, 13)`, including 8 and excluding 13. The file occupies `[0, 11)`. Their overlap is `[8, 11)`, the three bytes `ain`. A [Linux pread call](https://man7.org/linux/man-pages/man2/pread.2.html) can request that range at an explicit offset without changing the open file's current offset. A return of three is a successful transfer but leaves the requested five-byte record incomplete.
+
+An exact-record reader can check a proposed start and count against a known stable length using two comparisons on nonnegative values. Reject a start beyond the length. Then subtract the start from the length and reject a count greater than the remainder. At offset 8 that gives 11 − 8 = 3. At offset 11 it admits only an empty interval.
+
+The order protects the arithmetic. In our four-bit model, start 10 plus count 7 wraps from 17 to 1. Comparing that wrapped end with 11 would accept an invalid interval. Subtracting first without checking the start has a similar problem. Length 11 minus start 12 wraps to 15. Checking the start first ensures the subtraction is exact. If the file can shrink after this check, the actual return count still decides how much data is available.
 
 ## Bits for a length and bits for the data
 

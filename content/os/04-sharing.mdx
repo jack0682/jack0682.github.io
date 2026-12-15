@@ -54,6 +54,25 @@ Sharing a core by alternating among ready tasks is called **time sharing**. Keyb
 
 Over the course of a second both programs can make progress, with their turns interleaved. We call that **concurrency**. Two cores could also carry out the editor’s instructions and the player’s instructions at the very same instant. That would be **parallel execution**. Even on our single core, the audio device and the core can do different physical work at the same instant. The restriction to taking turns applies to the two streams of instructions we put on that core.
 
+### How the system avoids missing an input event
+
+A **thread** is a sequence of instructions with its own saved execution position that the system can schedule. Model the editor's input task as one such thread. Follow a key event after the window system has routed it to the editor. Three different collections of records matter here.
+
+| Structure | What an entry represents | When the entry can leave |
+| --- | --- | --- |
+| Input queue | One event, including which key changed | A reader takes that event |
+| Wait queue | A thread interested in a change to the input queue | The wait ends or the thread registers again |
+| Scheduler's run queue | A thread eligible to execute on a CPU | For example, the thread blocks for input |
+
+The distinction matters even on one core. Imagine a reader checks the input count, sees zero and is interrupted just before it registers to sleep. The sender adds A, sees no registered waiter and returns. The reader resumes at the next instruction, registers and goes to sleep. Now the count is one and the only reader is asleep. With no further events the delay could be indefinite. This failure is called a **lost wakeup**.
+
+One way to close that gap is to register the reader and mark it as waiting *before the final check*. The sender adds the event under a lock that protects the queue, releases the lock and wakes waiters. A lock allows only one participant at a time to change or inspect the protected queue. Consider where the sender runs relative to that last check.
+
+- If A is already present, the reader finds it under the lock, removes it and cancels its wait.
+- If the reader saw zero and released the lock, the sender can already find it. A wakeup can make the reader runnable even if the reader has yet to give up the CPU. In that case the subsequent scheduling step cannot leave it blocked on that old observation of zero.
+
+After a wakeup the reader must check the count again. With two readers another could already have taken A. Conversely, A and B could both arrive before a single reader runs. The input records tell the reader what happened. Counting wakeups would give the wrong answer. The kernel is the part of the operating system that manages resources such as CPU time on behalf of programs. The Linux kernel's [wait queue operations](https://docs.kernel.org/driver-api/basics.html#wait-queues-and-wake-events) implement this repeated condition check in `wait_event`. An editor may reach such a wait indirectly through a library and an operating system call.
+
 ## Measuring the playback time left in a buffer
 
 Playback time depends on how many audio samples are ready and how fast the device consumes them. A **sample** is a number representing the signal level at a particular instant. Digital recordings use a sequence of samples taken at regular intervals.
@@ -173,6 +192,27 @@ Switching tasks and delivering the completed batch also take time. If these step
 
 This calculation tells us which orders can work under our assumptions. A real scheduler may have little information about the number of frames waiting to play or the cost of the next calculation. Audio software can arrange to request more work while frames are still available. The operating system can give that work priority over other ready work. A high priority helps only after the job is ready. A request that first becomes ready at 5 ms would leave just 1 ms for 2 ms of work, even on an idle core. We will study how schedulers choose among ready jobs in weeks 7 and 8.
 
+### A scheduling policy that reproduces the timeline
+
+Choose an explicit rule so that we can predict a switch from the state of the threads. For this example put all threads on one core under the Linux real-time policy [`SCHED_FIFO`](https://man7.org/linux/man-pages/man7/sched.7.html). Assume no limit on real-time CPU use is reached, no other threads interfere and switch costs are again zero. These are deliberate choices for the calculation. Ordinary desktop applications typically use a different policy.
+
+Think of a list of runnable threads for each priority. Select the first thread on the highest nonempty list. Larger priority numbers win here. A newly awakened thread joins the tail of its list. A thread interrupted by a higher priority stays at the head of its own list. Under this policy an equal-priority arrival has to wait, even if the running thread has already used several milliseconds. There is no periodic rotation among peers.
+
+Give drawing priority 20. This time let audio, at priority 50, first become runnable at 3 ms. Each thread blocks when it finishes its job. These rules produce the 0–3, 3–5 and 5–9 ms intervals above. Now wake one extra thread at 4 ms with priority 60 and a CPU cost of 1.5 ms.
+
+| Time in ms | Running thread | Work remaining at the end | Audio supply at the end |
+| --- | --- | --- | --- |
+| 0–3 | Drawing | 4 ms of drawing | 144 frames |
+| 3–4 | Audio | 1 ms of audio work | 96 frames |
+| 4–5.5 | Extra thread | None for this thread | 24 frames |
+| 5.5–6 | Audio | 0.5 ms of audio work | Empty |
+| 6–6.5 | Audio | None for audio | 480 new frames delivered |
+| 6.5–10.5 | Drawing | None for drawing | 288 frames |
+
+At 4 ms the player has used half the CPU time for the batch. The device has received zero new frames because the player publishes all 480 together. Between 6 and 6.5 ms the device needs `48 × 0.5 = 24` frames it cannot obtain. Here we assume it outputs silence and immediately resumes on delivery. On a real system, [ALSA audio operations](https://www.alsa-project.org/alsa-doc/alsa-lib/pcm.html) can return `-EPIPE` after a playback underrun. The player may then have to restore the stream to a state in which the device can accept frames again.
+
+Change only the extra thread's priority to 50. It joins the queue behind audio. Audio finishes at 5 ms with 48 old frames left. The extra job then runs until 6.5 ms. Drawing still finishes at 10.5 ms. The two schedules use exactly the same CPU time and even finish the last job together, yet only one delivers uninterrupted sound.
+
 ## Average CPU demand and individual deadlines
 
 The player will have to refill the queue again and again. Over a full second of playback, 100 groups of 10 ms supply exactly one second of new music. At 2 ms of CPU time per group, the player needs `100 × 2 = 200` ms of the core’s time to replace everything the device plays in that second.
@@ -227,6 +267,24 @@ When the device takes A, place 1 becomes available. The player puts E there. Now
 The device must remember to start at place 2. After place 4 it goes back to place 1. The player also keeps track of where it can put the next new frame as space opens up. By moving through the places in a circle, both sides can leave B, C, and D exactly where they were. This arrangement is called a **ring buffer**. The [ALSA audio library](https://www.alsa-project.org/alsa-doc/alsa-lib/pcm.html) describes how an application and audio hardware keep track of their positions in one.
 
 The next four frames to play are B, C, D and E. To know how much it can write, the player also needs to know how many frames remain unread. In a four-slot buffer, both an empty buffer and a full one can have the same read and write position. One implementation keeps a count from 0 to 4 to distinguish them.
+
+### Computing which slots a thread may touch
+
+Use two totals that start at zero. Let `P` count complete frames published and `R` count frames removed. Assume these counters are wide enough to hold the totals throughout playback. For capacity `N`, every completed operation must leave the difference `P − R` between zero and `N` inclusive. A difference of zero prevents another read. A difference of `N` prevents another write. The next write goes to place `1 + (P % N)` and the next read to `1 + (R % N)`, where `%` gives the remainder after division. Check permission to proceed before using the place number.
+
+| Operation completed | P | R | Unread | Next write place | Next read place |
+| --- | ---: | ---: | ---: | --- | --- |
+| Publish A through D | 4 | 0 | 4 | 1, blocked | 1 |
+| Take A | 4 | 1 | 3 | 1 | 2 |
+| Publish E | 5 | 1 | 4 | 2, blocked | 2 |
+| Take B, C and D | 5 | 4 | 1 | 2 | 1 |
+| Take E | 5 | 5 | 0 | 2 | 2, blocked |
+
+In the last row both positions are exactly where they were two rows earlier. Only the totals distinguish the two states. Another design keeps just the two positions and leaves one slot unused. A four-place array then holds three frames. A write that would advance the write position onto the read position must wait.
+
+Return to 960 places and take `P = 900`, `R = 612`. The 288 unread frames occupy places 613 through 900. There is room for `960 − 288 = 672`. A 480-frame batch fits, but only 60 places remain at the end of the array. Copy 60 frames to places 901–960 and 420 to places 1–420. With no intervening reads, publishing `P = 1380` leaves 768 available and the next write at place 421.
+
+Now suppose one software thread produces frames and another consumes them. Advancing `P` before finishing both copies could expose 420 old frames as new data. Advancing `R` too early could let the producer overwrite data still being read. A straightforward implementation holds the same lock through the count check, copy and counter update on each side. A different approach uses special operations on the counters to order memory accesses. A **release** store of the new write position follows the data writes. An **acquire** load that observes that publication lets the consumer safely read those writes. Safe reuse requires ordering in the other direction as well. The [Linux circular buffer documentation](https://docs.kernel.org/core-api/circular-buffers.html) shows how a single producer and a single consumer implement these rules with a reserved slot. This software example leaves out the additional rules for transferring data directly to a device.
 
 ## Estimating the memory needed to display a photograph
 

@@ -68,6 +68,24 @@ The CPU uses the mapping of the process currently running on its core.
 
 The number 7 alone never identified the destination. To predict the result, we had to supply the process whose address space was in use. That is why two independently written programs can use the same numbers without their authors first agreeing on who gets which numbers. The [address spaces chapter of Operating Systems: Three Easy Pieces](https://pages.cs.wisc.edu/~remzi/OSTEP/vm-intro.pdf) develops this idea from the problem of keeping several programs in memory at once.
 
+### Translating one byte at the end of a page
+
+Give slot 7 a concrete address. For this calculation each slot holds one byte, each page contains 4,096 bytes, and page and byte numbers start at zero. Put slot 7 at virtual byte address 32,767. Dividing an address by the page size gives two useful numbers.
+
+- The whole-number quotient is the virtual page number. Seven full pages account for `7 × 4,096 = 28,672` bytes.
+- The remainder, `32,767 − 28,672 = 4,095`, is the **offset** within page 7. This is its last byte. In binary the low 12 digits of the address give the offset because 12 binary digits can encode 4,096 possibilities.
+
+A **page frame** is a page-sized block of physical memory. Address translation replaces the virtual page number with a frame number and keeps the offset. Here are two possible rows from different page tables.
+
+| Process | Virtual page | Physical frame | Physical byte address |
+| --- | ---: | ---: | --- |
+| Editor | 7 | 20 | `20 × 4,096 + 4,095 = 86,015` |
+| Player | 7 | 42 | `42 × 4,096 + 4,095 = 176,127` |
+
+The player changes byte 176,127 to 55. The editor's 3 at byte 86,015 survives. Now add one to the virtual address. Slot 8 at 32,768 has page number 8 and offset zero. Even knowing the complete row for page 7 tells us nothing about the frame for page 8. If the player's page 8 maps to frame 9, its next byte is physically at 36,864. If page 8 has no mapping, there may be no legal destination at all.
+
+This boundary matters even for a program reading a single number. Suppose it obtains a two-byte value by reading one byte at 32,767 and a second at 32,768. The first read can succeed while the second fails. Knowing that a range starts at a readable address is insufficient to establish that the whole range can be read.
+
 ## How the CPU checks a memory write
 
 A mapping protects memory only if an application cannot change the translation rules on its own. The CPU distinguishes two levels of authority for this purpose.
@@ -85,6 +103,35 @@ Suppose the player accidentally writes 55 to slot 8. Put a page boundary between
 When the hardware signals a problem with a page access, we call the event a **page fault**. Sometimes the kernel can make a legitimate access possible and let the instruction try again. For example, a page the process is entitled to use may need to be brought back into memory. When an access really is forbidden, the system can report an error to the process, which may end the process. The [Linux account of page faults](https://docs.kernel.org/mm/page_tables.html) describes both outcomes.
 
 The CPU checks whether the process can write to the page. It has no rule that identifies 55 as a valid volume and an invalid song number. The player must check its own data and indices to catch that error.
+
+### Looking up a translation and checking its permissions
+
+A page table can be a hierarchy of tables. On a machine with hardware lookup, the processor starts from the root address selected for the current address space. Successive groups of bits from the virtual page number select entries at successive levels. Each intermediate entry tells the hardware where to find the next table. With ordinary 4,096-byte pages in our example, the last **page table entry** (PTE) identifies a frame and includes permission information. Restrictions at earlier levels can also matter.
+
+A **translation lookaside buffer** (TLB) keeps recently used translations and their access rights within the processor. Consider three paths for the player's store.
+
+1. **Cached writable translation.** The processor can form address 176,127 immediately and write the byte.
+2. **TLB miss, valid writable mapping.** The processor walks the tables, finds frame 42 and can cache the answer. The store succeeds without entering the kernel on this machine. A TLB miss tells us only that a cached answer was unavailable.
+3. **Cached read-only translation.** The processor already knows the frame, yet it must stop the write and report a fault. A TLB hit and a page fault can occur on the same access.
+
+A cached answer must belong to the current address space. A machine can tag entries by address space or discard incompatible entries when switching. There is a second problem even if the process never changes. If the kernel removes write permission from a PTE, an old cached entry might still allow writes. The kernel must make the change effective on every CPU that might use that entry. Linux documents its [TLB invalidation operations](https://docs.kernel.org/core-api/cachetlb.html) for individual pages, address ranges and entire address spaces.
+
+### A write fault that preserves a private copy
+
+Suppose the editor creates a child process to analyze the current document. On Linux, [`fork`](https://man7.org/linux/man-pages/man2/fork.2.html) creates a child with its own address space and uses **copy-on-write**. Follow one ordinary private page containing the editor's line number. Both processes are allowed to update their own copies. Initially both should see 3.
+
+| Moment | Parent mapping | Child mapping | Contents at offset 4,095 |
+| --- | --- | --- | --- |
+| Before creation | Frame 20, writable | None | Frame 20 holds 3 |
+| After creation | Frame 20, read-only | Frame 20, read-only | Frame 20 holds 3 |
+| Child attempts to store 4 | Frame 20, read-only | Write fault | Frame 20 still holds 3 |
+| After handling and retry | Frame 20 | Frame 81, writable | Frame 20 holds 3, frame 81 holds 4 |
+
+Why restrict the parent too? If it could keep writing to frame 20 while the child read from it, the child would observe subsequent edits. Both mappings therefore have to prevent direct writes while they share this private data.
+
+The kernel keeps enough information to distinguish a temporarily protected private page from one that must always remain read-only. On the child's fault it checks that policy. In this example both mappings are still live. The kernel allocates frame 81, copies all 4,096 bytes, updates the child's mapping and invalidates the obsolete translation. Only then can the processor retry the original store. The single changed byte now occupies physical address `81 × 4,096 + 4,095 = 335,871`. A second store to the same writable page needs no further copy.
+
+A simple implementation counts the live mappings to each frame. Frame 20 goes from one to two mappings at creation, then back to one when the child gets its copy. If the child exits without writing, no second data frame is needed for this page. [MIT's xv6 copy-on-write exercise](https://pdos.csail.mit.edu/6.1810/2023/labs/cow.html) specifies this counting scheme and the failure case when allocation fails. The teaching kernel terminates the faulting process in that case. Linux has its own memory management policies. In either system allowing the failed store to modify the shared frame would break the promised isolation.
 
 ## Granting read access to a selected file
 
@@ -144,6 +191,28 @@ That sequence separates a decision from its enforcement. Our table records the d
 There is another way the saved order might change. Some editors save a new file alongside the original and then give the new file the original name. A directory keeps track of which file a name refers to. Replacing that association changes what tomorrow's reader will find, even if the old file's contents are left intact. The [rules for renaming a file on Linux](https://man7.org/linux/man-pages/man2/rename.2.html) include checks on the directories involved.
 
 This explains why we specified the folder permissions as well. To protect the contents of one particular file we need to control writes to it. To protect what a person gets by opening a particular name, we also need to consider who can change the directory entry. Lesson 3 gave us two ways of talking about the photograph on a drive. Here those two descriptions lead to different protection requirements.
+
+### Calculating the result of a Linux path lookup
+
+We can implement the table above with ordinary Linux permission bits for two accounts. This is a separate example from the document picker. A third account owns the directory and both files. The editor belongs to the group `writers`. The player does not. Assume both can traverse the parent directories and there are no additional access rules, special privileges or symbolic links.
+
+A file's **mode** records permissions in three sets. The kernel selects the owner set if the caller's filesystem user ID matches the owner. Otherwise it selects the group set if the file's group matches the caller's filesystem group or any supplementary group. Everyone else uses the final set. Within each set, add 4 for read (`r`), 2 for write (`w`) and 1 for execute or directory search (`x`). Thus `6` represents `rw-`. In the table, a leading zero marks base eight. The next three digits give the owner, group and other permissions in that order.
+
+| Object, all in group `writers` | Mode | Owner | Editor uses group | Player uses other |
+| --- | --- | --- | --- | --- |
+| `/music/lists/` | `0711` | `rwx` | `--x` | `--x` |
+| `playlist.txt` | `0664` | `rw-` | `rw-` | `r--` |
+| `note.txt` | `0660` | `rw-` | `rw-` | `---` |
+
+Follow the player's request to open `/music/lists/playlist.txt` for reading. For each directory, the kernel checks **search** permission to look up the next name. At `lists` the player has `--x`, enough to look up a known name. Listing names would require directory read permission. At `playlist.txt` the kernel selects the last set again. It contains 4, so the read succeeds. Asking for both read and write would require 6. The kernel rejects the entire open with `EACCES`. It does not silently grant a weaker handle.
+
+Change one input at a time.
+
+- Substitute `note.txt`. Lookup reaches the file, but the selected digit is 0 and the read fails.
+- Change the directory mode to `0710`. Now even the playlist request fails at the directory. Changing file permissions alone cannot repair this failure.
+- Restore `0711` and try the editor's save. It can write to the existing file. It cannot create a temporary file alongside it because the directory lacks group write permission. A save algorithm that requires a temporary file there fails even though opening the existing file for writing succeeds.
+
+The [Linux path resolution rules](https://man7.org/linux/man-pages/man7/path_resolution.7.html) also explain a subtle consequence of selecting exactly one set. If a file had mode `0604`, the editor in `writers` would get 0 while the player would get 4. There is no fallback to more generous permissions for others. A diagnosis therefore needs the caller's identity, each directory along the path and the precise operation that failed.
 
 ## Reading a title and opening its recording require separate permissions
 

@@ -105,6 +105,32 @@ Give the player room for six bytes instead. A possible first answer now contains
 
 Many programs use a **library**, a collection of instructions other people have already written for common tasks. A library can offer the player a convenient operation such as reading one line. In the six-byte example, it could give the player the first line and quietly keep the W for the next call. The [Python library for working with files](https://docs.python.org/3/library/io.html) gives examples of services like this, including keeping extra data in a buffer and turning bytes into characters. The people writing a player can work in lines while the operating system continues to work in bytes.
 
+### Accounting for bytes that the library has read ahead
+
+Follow the six-byte case through a simple library that reads whole lines of bytes, including the LF when present. Let `K` be the kernel's next file offset and `B` the number of bytes already fetched but still held by the library. If this library alone reads sequentially from offset zero, `K − B` is the number of bytes it has handed to the player.
+
+| Last step | K | B | Bytes delivered so far |
+| --- | ---: | ---: | ---: |
+| Open file | 0 | 0 | 0 |
+| Fetch six bytes into the library | 6 | 6 | 0 |
+| Give the first line to the player | 6 | 1 | 5 |
+| Fetch `ind` and keep the earlier W | 9 | 4 | 5 |
+| Confirm EOF and give the final line to the player | 9 | 0 | 9 |
+
+The formula counts original file bytes. A text library that converts line endings or decodes several bytes into one character needs extra information to describe a position in text.
+
+Consider a second piece of code that tries to preview the next title immediately after the first line. It bypasses our byte library and uses the same descriptor for an ordinary three-byte `read`. The kernel starts at 6 and returns `ind`. The library still holds W. When it next asks for bytes it gets zero. It therefore returns W as a complete title under our format rule. Every read succeeded, yet Wind has disappeared from the playlist. The formula failed because its single-reader assumption failed.
+
+### Handling an interrupted or failed request
+
+Suppose instead that the library is still the only reader and holds W. Its next request has several possible outcomes under the Linux [`read` contract](https://man7.org/linux/man-pages/man2/read.2.html).
+
+- A return of 2 with `in` leaves `Win` pending. Process both bytes exactly once and request more. A positive result is valid even if less data arrived than requested.
+- A return of `-1` with `errno` equal to `EINTR` means that a signal interrupted this request before any data arrived. If the player still wants to continue, it can retry while retaining W.
+- A return of `-1` with `EIO` reports an input/output error. The library has no evidence that W is a complete title. More generally, the interface makes no guarantee about the file offset after an error. Blindly continuing as though every failed request preserved the position would be unsafe.
+
+An application can build a replacement playlist separately and install it only after all reads and format checks succeed. This choice costs space for both lists during loading. It also lets the old queue continue playing when a read fails halfway through a replacement.
+
 ## Why independent opens have separate offsets
 
 The editor and player each call `open` on the same path. The editor reads four bytes. The player has yet to read any data.
@@ -124,6 +150,26 @@ On Linux each of our two opens created a separate record in the operating system
 Suppose the editor now reads all five remaining bytes and closes its descriptor. The player can take a minute to get around to its own first read. During that minute the editor can even move the caret to the end of Wind. All the information needed for that movement is already in the editor. The player will still start with Rain.
 
 Duplicating a descriptor with `dup` gives a different result. Both descriptors refer to the **same open file description**. A four-byte read through one advances the shared offset to 4, so a subsequent read through the other begins at LF.
+
+### Following two descriptor numbers through a close and a reopen
+
+Start a fresh example in one process. Descriptors 0, 1 and 2 are occupied and every higher number is free. Set aside the line library and call the operating system directly. We will name the first open file description A and the second B. The letters stand for kernel records, so an entry such as `A at 5` means that the next ordinary read from that record starts at offset 5.
+
+| Operation | Result | Descriptor 3 | Descriptor 4 |
+| --- | --- | --- | --- |
+| Open the playlist | 3 | A at 0 | Unused |
+| Duplicate 3 | 4 | A at 0 | A at 0 |
+| Read four bytes via 3 | `Rain` | A at 4 | A at 4 |
+| Read one byte via 4 | LF | A at 5 | A at 5 |
+| Preview four bytes at offset 5 via 4 | `Wind` | A at 5 | A at 5 |
+| Close 3 | Success | Unused | A at 5 |
+| Open the playlist again | 3 | B at 0 | A at 5 |
+| Read one byte via 3 | `R` | B at 1 | A at 5 |
+| Read one byte via 4 | `W` | B at 1 | A at 6 |
+
+The preview uses [`pread`](https://man7.org/linux/man-pages/man2/pread.2.html), which takes an explicit byte offset and leaves the stored offset untouched. For a file that supports seeking, a preview can use this operation without disturbing the sequential reader. The caller must still supply the right position. In the earlier buffered example that position was `6 − 1 = 5`. Starting the preview at 6 would still skip W. A preview must also check the count returned because `pread` can deliver fewer bytes than requested.
+
+Linux [`dup`](https://man7.org/linux/man-pages/man2/dup.2.html) selects the lowest unused number. Closing 3 removes one reference to A. Descriptor 4 keeps A alive. A subsequent `open` can immediately assign 3 to B. Between the close and that open, a read through 3 would fail with `EBADF`, meaning a bad file descriptor. After the open, the very same read succeeds against a different record. A program that saves the integer 3 without tracking its lifetime can therefore lose its place even when it reopens exactly the same file.
 
 ## Which open fails when a player expects a filename?
 
@@ -176,6 +222,30 @@ Each pixel gets three numbers in a particular order. The first gives the amount 
 * The next three numbers are `0 0 255`. Only blue is at its maximum. The viewer puts blue on the right.
 
 The viewer counts three values per pixel. In this file the space after the third value separates pixels, and the spaces within each triple separate color components. The viewer knows the difference by counting values.
+
+### Decoding a decimal value across two reads
+
+Give the viewer the same four-byte input buffer as the playlist reader. Our file has 11 header bytes and 16 more bytes of color data. The first color begins at offset 11, the very last slot of the third read. A decoder that converts each chunk separately would split `255` into `2` and `55`.
+
+A **parser** keeps enough state to interpret the next byte according to the format. For these particular bytes we need a field name, a running number, a flag recording whether any digit has arrived and a count of completed color components. We assume the exact `P3` prefix shown above, no comments and the whitespace allowed by [the plain PPM rules](https://netpbm.sourceforge.net/doc/ppm.html).
+
+When a digit arrives, multiply the running number by ten and add the value of the new digit. For `255` the successive values are `2`, `10 × 2 + 5 = 25` and `10 × 25 + 5 = 255`. Set the flag even for the digit zero. When whitespace arrives with the flag set, accept the number for the current field, clear the flag, reset the number to zero and advance to the next field. Whitespace with the flag clear contributes no value. Running out of bytes in the input buffer changes none of this state.
+
+In the table, `·` stands for one space and `↵` for one LF. Each symbol occupies one byte in the file it represents.
+
+| Offsets | Input | Fields completed in this read | Unfinished number |
+| --- | --- | --- | --- |
+| 0–3 | `P3↵2` | Format marker | Width 2 |
+| 4–7 | `·1↵2` | Width 2, height 1 | Maximum 2 |
+| 8–11 | `55↵2` | Maximum 255 | First red 2 |
+| 12–15 | `55·0` | First red 255 | First green 0 |
+| 16–19 | `·0·0` | First green 0 and blue 0 | Second red 0 |
+| 20–23 | `·0·2` | Second red 0 and green 0 | Second blue 2 |
+| 24–26 | `55↵` | Second blue 255 | None |
+
+At offset 15 the running number is zero, just as it was before the first digit. Without the flag the decoder might discard that green component altogether. By offset 18 the first three components have been accepted and the viewer can form the first pixel. The second pixel becomes complete only at offset 26.
+
+The maximum also tells us when a component cannot possibly be valid. Suppose the final digits are `256`. After `25` only a digit from 0 through 5 can follow without exceeding 255. A decoder can check this *before* multiplication. Divide the maximum by ten to get quotient 25 and remainder 5. Reject a further digit if the running number exceeds 25, or if it equals 25 and the new digit exceeds 5. This matters when using a storage location of limited size. A calculation that first stores 256 into an unsigned eight-bit field can leave zero there, hiding the invalid input from a later check.
 
 ## How the width determines where a row ends
 

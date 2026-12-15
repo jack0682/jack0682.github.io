@@ -54,6 +54,23 @@ The editor now has enough information to answer a request like “select the las
 
 Immediately after opening, both the working copy and a fresh read of the file give `spring`. From this point the editor can change its own text without asking the operating system to write anything to `note.txt`.
 
+### Reconstructing a line break when a read ends halfway through it
+
+For a moment replace the space in `spring rain` with a line break. We want two lines, with no line break after `rain`. Suppose the file uses [UTF-8](https://www.rfc-editor.org/rfc/rfc3629.html) without a prefix. Each of our ten English letters takes one byte. Two [control characters](https://www.rfc-editor.org/rfc/rfc20.html) matter here. A line feed, abbreviated LF, takes one byte with value 10. A carriage return, CR, takes one byte with value 13. A text format can specify LF alone for one line break, or CR followed by LF for one break.
+
+| File convention | Bytes between g and r | File length | Position of r counting bytes from zero |
+| --- | --- | --- | --- |
+| LF | 10 | 6 + 1 + 4 = 11 | 7 |
+| CRLF | 13, 10 | 6 + 2 + 4 = 12 | 8 |
+
+Our editor accepts both conventions and uses one LF internally for every line break. We must specify a rule for a CR on its own as well. Let this editor preserve it as a separate character. Suppose it reads the second file in groups of seven bytes. The first group ends in CR. At this point the editor knows the first six letters, but cannot decide what the CR means.
+
+It can keep one extra piece of state, a yes-or-no value called `pendingCR`. Seeing CR sets it to yes. The next byte is LF, so the editor puts one line break in the working copy, resets the flag and proceeds to the r. If the next byte had been r instead, it would have kept the CR and then processed the r normally. If the file ended immediately after CR, the editor would have to emit that last CR before finishing. Waiting for the next byte without checking for the end would silently drop a character.
+
+Both rows in the table yield the same working text. To reproduce the original bytes when saving, the editor must remember something else. One choice of line ending for the whole file suffices if every break was alike. For a file containing both kinds, exact reproduction requires preserving which kind occurred at each break. This matters even if you changed just one letter. [Qt’s text mode](https://doc.qt.io/qt-6/qiodevicebase.html) illustrates a common alternative policy. It converts line endings on input and uses the local convention on output. A save can then change bytes on lines you never touched.
+
+Return to the original one-line file containing `spring`.
+
 ## How typing changes the working copy and the unsaved indicator
 
 Put the caret after the `g`. Type a space and then `rain`. The working copy grows from six characters to eleven. A second program opening `note.txt` still reads the original six.
@@ -87,6 +104,26 @@ Character counts alone would make a poor test for displaying the mark. Replacing
 
 Real editors can use a record of editing actions to keep track of changes. They may recognize a return to an earlier version through the Undo command more readily than a return achieved by retyping the same letters. The exact meaning of a mark belongs to the program that draws it. In particular, it helps to know which earlier version the editor is using as its reference point.
 
+### Tracking the saved position in the undo history
+
+Consider an editor built with [Qt’s QUndoStack](https://doc.qt.io/qt-6/qundostack.html). It records a list of editing commands in order. For this example each paste counts as a single command. A command to insert five characters carries the insertion position and the five characters. Running it puts them into the document. Undo removes those five characters at that position. This works because the editor undoes later commands first, returning the surrounding text to the state that this command expects.
+
+A number called the **index** counts the commands currently applied. The part of the list beyond that position is available for Redo. After a successful save, the editor calls `setClean()` to mark the current position as the saved one. Qt calls that position the **clean index**. Start with the six letters from the file and an empty list.
+
+| Action | Text in memory | Index | Clean index | Unsaved |
+| --- | --- | --- | --- | --- |
+| Open | `spring` | 0 | 0 | No |
+| Paste a space and rain | `spring rain` | 1 | 0 | Yes |
+| Save successfully | `spring rain` | 1 | 1 | No |
+| Undo | `spring` | 0 | 1 | Yes |
+| Redo | `spring rain` | 1 | 1 | No |
+| Undo | `spring` | 0 | 1 | Yes |
+| Paste a space and wind | `spring wind` | 1 | −1 | Yes |
+
+The first Undo makes the window show the exact text we opened. The file now contains `spring rain`, so the editor must warn us if we try to close. Redo makes the mark disappear without writing a single byte.
+
+The last row explains why comparing two ordinary counters would fail. After the second Undo, the user chose a different edit. Qt discards the command that would have restored rain. The new list also has a position 1, but reaching it now produces wind. Qt returns `−1` for a saved position that can no longer be reached. If the user had pasted rain again as a new command, this history rule could still show a mark even though comparing the text directly would find a match. Neither rule detects another program replacing the file behind the editor’s back.
+
 ## Saving a complete document and handling write failures
 
 In this editor, a successful Save means a fresh read of the destination file will return the text you chose to save, assuming nobody else changes it. Saving `spring rain` changes `note.txt` from six characters to eleven. The editor already shows those eleven characters, so the text on screen stays the same.
@@ -104,6 +141,14 @@ There is a reason to wait for the result before removing the mark. The operating
 A failure partway through a save needs more care. A program that starts by emptying the old file could run out of space after writing just the first few words. The previous version is already gone from that location. The incomplete new text may be all a reader can get.
 
 One way to reduce this risk is to write the entire new version to a temporary file in the same folder. If writing fails, the program can abandon the temporary file while the familiar name still leads to the previous version. When writing succeeds, the program asks the operating system to put the prepared file in place under the familiar name. This is the normal strategy of [Qt’s QSaveFile](https://doc.qt.io/qt-6/qsavefile.html), a tool that application developers can use to implement saving. Qt also describes a setting that allows direct writing when a temporary file cannot be created, along with the protection that setting gives up.
+
+### When the editor can still cancel a save
+
+Follow one save through the normal temporary-file path. The editor has prepared eleven bytes for `spring rain`. The old file has six. Suppose four new bytes reach the temporary file and the next write fails. We can now account for three different lengths. The editor holds eleven bytes ready to save, the temporary file contains four and opening `note.txt` still gives six. Showing “four bytes saved to note.txt” would misidentify the file that received the data.
+
+Qt remembers a write failure. A later call to [QSaveFile::commit](https://doc.qt.io/qt-6/qsavefile.html#commit) discards the failed attempt and reports failure. Even when all eleven bytes reached the temporary file, the editor still needs the result of the operation that puts it in place. Only after that operation succeeds should it update the saved position. If the program discovers an error of its own while generating the output, it can call `cancelWriting()` to prevent publication of that temporary file.
+
+Permission to change an existing file and permission to create a new entry in its directory are separate. A user may have the first alone. By default the attempt to open a temporary file for this save can then fail before any changes. If the application enables [direct write fallback](https://doc.qt.io/qt-6/qsavefile.html#setDirectWriteFallback), Qt can open the original for writing in this situation. Once that file has been emptied and four bytes have been written, a failure can leave only `spri` under the original name. Calling `cancelWriting()` cannot reconstruct the missing `ng`. Keeping the eleven characters in memory now gives the user a chance to save a complete version elsewhere.
 
 So the result of a failed save depends on how far the work got and how the editor arranged its writes. From here through the next few examples, every save succeeds.
 
@@ -211,6 +256,23 @@ An editor can compare the file with the version it originally read and show a co
 
 There is also a limit to checking once. The file could change in the time between a check and the write that follows it. A stronger design would need a way to keep another writer from slipping in during that interval, or a way to make the update conditional on the version still being current. In week 12 we will study how programs coordinate work when the order of events matters this much.
 
+### Protecting the comparison and replacement together
+
+Give each editor a private copy of the bytes it read, called its **base version**. Before saving, each reads the destination again. If those bytes still match its base version, it proceeds. Consider this order of events.
+
+1. The left editor reads `spring`, compares six bytes and decides it can proceed.
+2. The right editor also reads `spring` and reaches the same decision.
+3. The left editor replaces the file with `spring rain`.
+4. The right editor replaces the file with `spring wind`.
+
+Both tests gave correct answers when they ran. Even a rule allowing only one replacement at a time would permit this exact sequence. The decision in step 2 expired before step 4 used it.
+
+A **lock** lets one participant at a time enter a designated part of its code. Suppose both editors agree to use [QLockFile](https://doc.qt.io/qt-6/qlockfile.html) with the same separate file, `note.txt.lock`, in Documents. They acquire the lock just before rereading the destination and hold it until the save succeeds or they abandon the attempt. That interval is the **critical section**. The separate lock name stays the same as versions of `note.txt` are replaced.
+
+If the left editor acquires the lock first, the right editor must wait or report that the file is busy. Once the left releases it, the right acquires it and opens the destination afresh. This time the new length alone, eleven versus six, proves the file changed. For equal lengths it would have to compare the bytes too. The right editor can release the lock, preserve its working text and offer to resolve the conflict. If the user merges the texts, the next save must check again against the version used for that merge.
+
+This design assumes every writer cooperates and uses the same lock path. Another program can ignore the lock file. Comparing contents also tests only the current bytes. A change from `spring` to `summer` and back to `spring` would pass the comparison. Detecting every intervening save would require additional information, such as a version number advanced by all writers.
+
 ## Automatic saving and session recovery
 
 Automatic saving updates the document file. Session recovery can restore the working copy from a separate backup. Both can show you yesterday’s text when you restart the editor. They differ in what another program can read from `note.txt`.
@@ -236,6 +298,28 @@ The distinction matters even after the editor exits. The editor can release its 
 **Durability** describes whether an update survives a specified failure. To reason about durability we need to say which failure we mean and what work was complete when it happened. Closing an editor normally, having the editor stop unexpectedly, and cutting power to the entire computer each leave different parts of the system available to finish pending work.
 
 Linux gives programmers separate operations that make this distinction visible. Its [manual for write](https://man7.org/linux/man-pages/man2/write.2.html) explains that a successful write can return before the data reaches the drive. The [manual for fsync](https://man7.org/linux/man-pages/man2/fsync.2.html) describes an operation that asks the system to send changed file data and associated information to storage and wait for the device to report completion. It also points out a further detail for a newly created file. Ensuring that the folder records the new name can require a separate step.
+
+### A second update while the first is going to storage
+
+Consider a cache that holds one small file. To isolate the timing problem, keep the same file and overwrite its three characters each time. This time there is no temporary file or change of name. Assume the cache takes a private copy of the three characters when it starts a transfer. The device reports success only once that copy can survive a loss of power. These are choices for this model. A real system could delay the next writer instead of taking a copy.
+
+The system needs to track two facts. **Dirty** means there are changes still to send. **Writeback in progress** means the system has already sent a request and is waiting for its outcome. In our model a transfer takes responsibility for exactly the version it copied. Watch what happens to those two facts after each event.
+
+| Event | A new reader gets | Still to send | Transfer in progress | Last confirmed on storage |
+| --- | --- | --- | --- | --- |
+| Open the original | `COT` | Nothing | None | `COT` |
+| Save `CAT` into the cache | `CAT` | `CAT` | None | `COT` |
+| Start the first transfer | `CAT` | Nothing | `CAT` | `COT` |
+| Save `CUT` into the cache | `CUT` | `CUT` | `CAT` | `COT` |
+| First transfer succeeds | `CUT` | `CUT` | None | `CAT` |
+| Start the second transfer | `CUT` | Nothing | `CUT` | `CAT` |
+| Second transfer succeeds | `CUT` | Nothing | None | `CUT` |
+
+On the fourth row, the cache has newer data than the transfer. An implementation that marks the entire file clean whenever a transfer succeeds would erase the only indication that `CUT` still needs to be sent. A reader could see `CUT` for hours, until the cache discards the supposedly clean entry. The next read from storage would bring back `CAT`. Even a computer that never lost power could lose this update.
+
+One way to avoid the error is to clear the dirty flag when making the private copy, while excluding changes for that short step. A later save sets it again. Successful completion clears only the indication that a transfer was in progress. A failed transfer needs separate handling. If the latest version is still available, the system could mark it for another attempt and record the error for a caller waiting for confirmation. With a second update pending, retrying an old copy after the newer one has reached storage would risk undoing the newer update.
+
+The editor also has its own unsaved indicator. It answers whether the working copy has changes the editor has yet to save. It may already be off on the second row. The operating system still has data to send. The [Linux kernel memory management documentation](https://docs.kernel.org/core-api/mm-api.html) describes operations for tracking dirty data, waiting for writeback and checking for errors. The three-character copies in the table make the timing visible without depending on the size of the units Linux actually transfers.
 
 Reopening a document can establish that a new reader sees the saved version. It cannot establish that the version will survive a power failure. [Lesson 7](/os/a-document-from-key-to-disk/) examines the steps a Linux editor can take to make both the new data and the file name durable.
 

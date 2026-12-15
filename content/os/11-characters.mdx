@@ -227,6 +227,32 @@ To number those positions starting at zero, subtract 65,536 from 127,793. The re
 
 If a program instead interprets the original UTF-8 bytes as UTF-16LE, it groups them as `41 EB` and `B4 84`, yielding U+EB41 and U+84B4. Both are legal scalar values, so the decoder can finish without reporting an error. Successful decoding alone cannot establish that the program chose the correct encoding. A file format or an explicit setting can supply that information.
 
+## Converting a selection between UTF-8 and UTF-16
+
+An editor stores the four characters from our ten-byte example in a UTF-8 file. Its text widget, the part of the editor responsible for displaying and selecting text, reports a selection starting at 2 and ending at 5. It counts UTF-16 code units from zero and excludes the ending position. The file writer accepts a starting byte offset and a byte count. Passing 2 and 3 directly would begin at `A9`, the second byte of é, and stop just before `84`, the last byte of the syllable. Both ends would cut through a character.
+
+We can translate the positions by keeping two counts while decoding. At each scalar boundary the counts must describe exactly the same prefix of the text. Start both at zero. Advance the byte count by the length of the sequence just decoded. Advance the unit count by one for a scalar through U+FFFF and by two for a larger scalar. The numbers in the last three columns count everything up to and including the current row.
+
+| Scalar just decoded | UTF-8 bytes consumed in this step | UTF-16 units produced in this step | Total scalars | Total bytes | Total units |
+| --- | --- | --- | --- | --- | --- |
+| Start | — | — | 0 | 0 | 0 |
+| U+0041 | `41` | `0041` | 1 | 1 | 1 |
+| U+00E9 | `C3 A9` | `00E9` | 2 | 3 | 2 |
+| U+BD04 | `EB B4 84` | `BD04` | 3 | 6 | 3 |
+| U+1F331 | `F0 9F 8C B1` | `D83C DF31` | 4 | 10 | 5 |
+
+Find 2 and 5 in the last column. They occur beside byte counts 3 and 10. The selected interval, written `[2, 5)` in units, becomes `[3, 10)` in bytes. Its seven bytes encode exactly the syllable and the seedling. A file writer can preserve the first three bytes, write the replacement and then copy any bytes following the selected interval. Here there are none.
+
+There is no row for unit position 4. That position falls between `D83C` and `DF31`. Both units belong to one scalar, so no byte position in well-formed UTF-8 corresponds to the requested split. An API that promises to replace whole scalars can reject this endpoint. A selection tool that expands outward to a complete scalar would move a starting position of 4 back to 3, or an ending position of 4 forward to 5. These choices have different effects on which text is deleted. The caller needs to know the policy.
+
+### Finding a character near an arbitrary file offset
+
+Suppose a search result points at byte 8 in the original file. A positioned read there returns `8C`. Its top two bits are `10`, so we are inside a sequence. Byte 7 is `9F`, another continuation. Byte 6 is `F0`. Reading forward from 6 gives a complete four-byte encoding that covers position 8. In a known valid UTF-8 file this backward search needs at most three steps. In an unverified file a candidate start still has to pass the length, continuation and range checks below. A long run of continuation bytes may have no valid start at all.
+
+Finding the start nearby says nothing about how many scalars precede it. Six bytes might contain six ASCII characters, two three-byte syllables or the three characters in our example. For repeated lookups an editor could record the three cumulative counts every 256 scalars. To find scalar boundary 600, it would read the entry for 512 and decode another 88 scalars, at most 352 bytes. Constructing this index takes a pass over the text. Its advantage appears when the editor needs many positions in the same document.
+
+An edit can make those entries stale. Replacing just the seedling with A removes four bytes and adds one, removes two UTF-16 units and adds one, and preserves the scalar count. For any following text the byte offsets decrease by three and the unit positions decrease by one. An editor that stores counts separately for consecutive pieces of text can update the affected piece and sum the lengths of preceding pieces when it needs an absolute offset. Both designs depend on one further condition. The file and the widget must agree on the sequence of scalars. We will see how two programs can display the same word and disagree on that sequence.
+
 ## Grapheme clusters, code points and normalization
 
 An **extended grapheme cluster** groups one or more code points into an approximation of a single character as perceived by a reader. An editor can use these groups as units of cursor movement and selection. A byte limit, a code point limit and a limit on the number of cursor steps can therefore give different answers for the same text.
@@ -273,6 +299,35 @@ In the [Hangul decomposition algorithm in section 3.12](https://www.unicode.org/
 Each component falls in the three-byte range. The change from one three-byte value to three of them adds six bytes. The editor can still move over the whole syllable in one step under the default grapheme rules. The label still takes two such steps from start to finish.
 
 This is why the conditions on the first measurement mattered. Even these two rows leave out an intermediate possibility. A writer could combine just the initial and vowel as U+BCF4 and keep the final consonant U+11B7 separate. Including the A, the result would take 1 + 3 + 3 = 7 bytes. All three spellings normalize to the same label in NFC. To predict the size exactly, we need the actual sequence of code points the editor will write.
+
+## Normalization across a buffer boundary
+
+A search program receives two chunks of text. The first ends in `65` and the second starts with `CC 81`. Both chunks end on valid UTF-8 boundaries. The first decodes to e and the second begins with a combining acute accent. Each piece on its own is already in NFC. If the search program normalizes each piece independently and joins the results, it still has `65 CC 81`. A query normalized to `C3 A9` will fail a direct byte comparison.
+
+The missed match follows from the order of operations. When the e and the accent are considered together, the accent can combine with the e. Normalization can therefore change something the first call had already processed. [Section 1.4 of Unicode Normalization Forms](https://www.unicode.org/reports/tr15/#Concatenation) describes the problem at a join. To make a streaming normalizer agree with one that sees the whole file, it must delay output that later input could change, or retain enough text to revise the join.
+
+### What the normalizer must retain
+
+Return to the three jamo. Imagine receiving one complete scalar per call. We can trace the tentative NFC result at the end of each call. For this example, keep the entire unfinished syllable available for composition.
+
+| New input | Calculation | Syllable held for possible further composition |
+| --- | --- | --- |
+| Initial U+1107 | Initial index 7, no vowel yet | U+1107 |
+| Vowel U+1169 | 44,032 + (7 × 21 + 8) × 28 = 48,372 | U+BCF4 |
+| Final U+11B7 | 48,372 + 16 = 48,388 | U+BD04 |
+| End of input | No more input can change the result | Emit `EB B4 84` |
+
+The second row explains a subtle timing error. The two letters have formed a legal syllable, and a UTF-8 encoder could immediately write `EB B3 B4` for U+BCF4. If the final consonant then arrives, appending its bytes would give the six-byte intermediate spelling. The complete NFC result occupies three bytes. An output stream that allows only appending cannot repair the extra bytes already sent.
+
+Even the amount of storage needed depends on which operation is running. A UTF-8 decoder can have at most three bytes of an unfinished valid sequence. A normalizer can encounter a base followed by many combining marks. Unicode assigns marks numeric **combining classes** that determine their relative order in canonical normalization. For instance, the acute accent has class 230 and a combining dot below, U+0323, has class 220. Given e, acute, dot below, canonical decomposition and ordering give e, dot below, acute. A mark received late can move ahead of earlier marks. The four-byte maximum for one UTF-8 sequence places no corresponding bound on the length of this run.
+
+### Reporting a match in the original file
+
+Suppose the file contains A, the three jamo and another A. Its original byte boundaries around the syllable are 1 and 10. The corresponding boundaries in the NFC search copy are 1 and 4. A search for U+BD04 returns `[1, 4)` in that copy. Applying those offsets to the original file would select just U+1107. Both ends of this incorrect selection are valid UTF-8 boundaries, so a decoder would accept the result.
+
+A search index can record that output bytes `[1, 4)` came from source bytes `[1, 10)`. A hit on the following A at normalized offset 4 maps back to offset 10. The amount to add changes at the syllable, so one correction for the entire file cannot work. If normalization reordered marks, even the order of individual contributing scalars can change. A highlighter can retain the source span of the whole affected group and expand the selection to cover it.
+
+The editor can also determine a cursor boundary without rewriting any bytes. Under the [default grapheme rules GB6 through GB8](https://www.unicode.org/reports/tr29/#Grapheme_Cluster_Boundary_Rules), the initial and vowel stay together, and the vowel and final stay together. The form with U+BCF4 followed by the final stays together too. The cursor can therefore cross the syllable in one step in each spelling while the search program keeps a separate mapping for byte offsets.
 
 ## Line endings and file signatures add bytes
 
@@ -337,6 +392,65 @@ The limits also explain why certain starts restrict the very next byte. After `E
 
 A program importing batch identifiers may stop and report an error with the offset of the bad input. A viewer may continue by displaying U+FFFD, the replacement character, for a malformed subsequence. In the example ending in `41`, that last A is a valid start in its own right. A recovering decoder can preserve it. The replacement shows that some information was lost. It gives the viewer no way to infer which continuation the writer originally intended.
 
+## Deriving the legal second byte from the scalar range
+
+A decoder can enforce all the range restrictions while accumulating the value. For each unfinished sequence it stores a partial integer, a count of missing continuation bytes and the lower and upper bounds for the very next byte. Normally those bounds are `80` and `BF`. Four starting bytes require a narrower interval for the first continuation. We can derive the exceptions using the six payload bits added at each step.
+
+After a three-byte lead, let `p` be the four payload bits in that lead interpreted as an integer. Let `q` and `r` be the payloads in the next two bytes, each between 0 and 63. The final value is `p × 4096 + q × 64 + r`. Fix the first two bytes and vary the last. The decoder already knows the result will fall within one particular group of 64 consecutive values.
+
+For `E0`, `p` is zero. The smallest allowed three-byte value is 2,048. If `q` is 31, even the largest last payload gives 31 × 64 + 63 = 2,047. The first usable `q` is 32. Adding 32 to the continuation prefix value 128 gives 160, written `A0`. That is the lower bound on the next byte.
+
+For `ED`, `p` is 13, giving a starting value of 53,248. The first surrogate, U+D800, is 55,296. The difference is 2,048, exactly 32 groups of 64. A second payload of 32 would reach that first surrogate even with a last payload of zero. Only payloads 0 through 31 are usable. The largest second byte is 128 + 31 = 159, written `9F`. With `ED 9F BF` we reach 55,295, the last value before the surrogate range.
+
+A four-byte sequence adds another factor of 64. Each choice of second payload now covers 4,096 values, and each choice of lead payload covers 262,144. After `F0` we need to reach at least 65,536. That takes 16 groups of 4,096, so the second byte must be at least `90`. After `F4` the starting value is 4 × 262,144 = 1,048,576. There are 65,536 values left through U+10FFFF inclusive. They fill groups 0 through 15. The second byte can be at most `8F`. The extreme case `F4 8F BF BF` gives 1,048,576 + 15 × 4,096 + 4,095 = 1,114,111.
+
+| Lead byte | Allowed next byte | Number of ordinary continuations still needed after that byte |
+| --- | --- | --- |
+| `C2–DF` | `80–BF` | 0 |
+| `E0` | `A0–BF` | 1 |
+| `E1–EC` or `EE–EF` | `80–BF` | 1 |
+| `ED` | `80–9F` | 1 |
+| `F0` | `90–BF` | 2 |
+| `F1–F3` | `80–BF` | 2 |
+| `F4` | `80–8F` | 2 |
+
+This accounts for every multibyte start in the [UTF-8 grammar in RFC 3629](https://www.rfc-editor.org/rfc/rfc3629#section-4). Bytes `00` through `7F` complete a scalar immediately when the decoder is ready for a new start. Of the remaining bytes, only the ones in the lead column can start a sequence. A decoder in this state rejects `80` through `C1` and `F5` through `FF`. In particular, `80` through `BF` make sense only when the decoder is waiting for a continuation.
+
+### Resetting the bounds at the correct time
+
+Trace the seedling one byte at a time. Before accepting a continuation the decoder compares the whole byte with the current bounds. After accepting it, the decoder subtracts 128 to get the six-bit payload, multiplies the previous partial value by 64 and adds that payload.
+
+| Accepted byte | Partial value after acceptance | Missing bytes | Next allowed byte |
+| --- | --- | --- | --- |
+| `F0` | 0 | 3 | `90–BF` |
+| `9F` | 0 × 64 + 31 = 31 | 2 | `80–BF` |
+| `8C` | 31 × 64 + 12 = 1,996 | 1 | `80–BF` |
+| `B1` | 1,996 × 64 + 49 = 127,793 | 0 | Ready for a new start |
+
+Keeping the `90` lower bound for one step too long would reject `8C` and lose a perfectly good seedling. Resetting it whenever a new read begins has the opposite failure. Split `F0 80 80 80` just after `F0`. A reader that forgets the special lower bound between calls could accept a four-byte encoding of zero. The first continuation must satisfy exactly the same test regardless of which call supplied it.
+
+## Recovering from malformed input without losing the next character
+
+Now choose a precise recovery policy. We will follow the [WHATWG UTF-8 decoder](https://encoding.spec.whatwg.org/#utf-8-decoder) with replacement on error. Track the starting offset of each unfinished sequence and the offset currently under examination. These positions answer two different questions for the person diagnosing a damaged file. One tells them where the malformed sequence begins. The other tells them how much input was needed to discover the error.
+
+| Byte offset | Byte | State before examining it | Action |
+| --- | --- | --- | --- |
+| 0 | `41` | Ready | Emit A and advance to 1 |
+| 1 | `EB` | Ready | Remember start 1 and request two continuations |
+| 2 | `B4` | Need two continuations | Keep 756 and request one more |
+| 3 | `41` | Need a continuation | Report the prefix at 1, emit U+FFFD and reset |
+| 3 | `41` | Ready | Emit A and advance to 4 |
+
+Offset 3 appears twice. The byte there proves that the prefix at 1 cannot be completed. It has yet to be decoded as the start of its own sequence. The program can keep the byte in a local variable and examine it again after resetting the decoder. There is no need to move the file offset backward or ask the OS to read it twice. Each error must still make progress. The reset discards the pending prefix, and an illegal byte encountered in the ready state is itself consumed.
+
+The placement of replacement characters depends on which prefixes could have been completed. The [Unicode discussion of maximal subparts in section 3.9.6](https://www.unicode.org/versions/Unicode17.0.0/core-spec/chapter-3/) makes this distinction precise. At the start of the error, take the longest prefix that could still begin a well-formed sequence. If even the first byte is impossible there, consume that one byte.
+
+* At end of input, `EB B4` could have begun a valid three-byte sequence. The two pending bytes produce one replacement together.
+* In `ED A0 80`, the second byte already exceeds the upper bound `9F`. Only `ED` belongs to the first unfinished prefix. Reconsidered on its own, `A0` cannot start a sequence. Neither can `80`. The result is three replacements.
+* The three bytes `EF BF BD` form the valid encoding of U+FFFD itself. They yield one U+FFFD and zero decoding errors.
+
+A viewer cannot reconstruct an error count by counting U+FFFD in its output. To report damage accurately it must keep the error records separately. A strict importer can instead stop on the first error and give the start and detection positions. For either policy, changing the read size must preserve the result. A split after `EB B4` causes a temporary wait. Only a confirmed end of input or the next byte resolves it.
+
 ## Enforcing byte limits without splitting text
 
 A four-byte UTF-8 identifier field can store `41 EB B4 84` exactly if all four bytes are available for text. Appending one more A produces `41 EB B4 84 41`. The editor shows three grapheme clusters, but the field needs 1 + 3 + 1 = 5 bytes.
@@ -351,11 +465,19 @@ A four-byte UTF-8 identifier field can store `41 EB B4 84` exactly if all four b
 
 For an identifier, silently discarding the last A would make the new identifier identical to the original. The program should reject the oversized input and report the required size. For a read-only preview, a program may instead show the longest complete prefix that fits.
 
-With a four-byte limit the preview can include the first A and the syllable. With a three-byte limit only the first A fits. The next code point requires three bytes, and only two bytes remain available. Copying the first three bytes would give `41 EB B4`, the incomplete sequence from the previous section. A preview that preserves valid UTF-8 must leave those two bytes of capacity unused.
+With a four-byte limit the preview can include the first A and the syllable. With a three-byte limit only the first A fits. The next code point requires three bytes, and only two bytes remain available. Copying the first three bytes would give `41 EB B4`, the incomplete sequence we traced earlier. A preview that preserves valid UTF-8 must leave those two bytes of capacity unused.
 
 A complete code point can still be only part of a grapheme cluster. Consider the decomposed é and a limit of one byte. The first byte `65` is a complete encoding of e. Displaying it alone loses the accent. To preserve complete grapheme clusters the preview must omit the entire cluster. Implementing this policy requires identifying both code point boundaries and grapheme cluster boundaries.
 
 A program enforcing a storage limit must first apply any required normalization, then encode the resulting text and check its byte length. A limit on user-visible characters requires a separate count of grapheme clusters. For the identifier in Figure 11.8 the program can report the actual constraint directly. “This identifier needs 5 bytes. The limit is 4.”
+
+### Running out of space during transcoding
+
+A streaming converter has two independent limits. The input buffer can end partway through a sequence. The output buffer can also fill while complete input remains. Suppose it receives all ten UTF-8 bytes from our mixed example and has space for four UTF-16 units. It promises that each returned block ends at a scalar boundary.
+
+The first three scalars consume six bytes and produce three units. There is one unit free. The four bytes starting at offset 6 decode successfully, but the seedling needs two units. A converter that checks the space before committing a scalar can return six bytes consumed, three units written and a request for more output space. Its caller can release exactly the first six input bytes. The next call begins at `F0` and needs room for at least two units. Offering a fresh one-unit buffer on every retry would prevent progress indefinitely.
+
+A converter can also consume all ten bytes and keep the decoded seedling in its own state. In that design the next call must first emit the pending pair, even if there is no further input. Feeding the same four bytes again would duplicate the seedling. Discarding the converter as soon as the input count reaches ten would lose it. The caller has to distinguish **all input accepted** from **all output delivered**. The two designs produce the same five units only when the caller follows the corresponding rules for resuming.
 
 ## File offsets and positions in a memory buffer
 

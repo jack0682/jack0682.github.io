@@ -15,7 +15,7 @@ To store a bit, a device needs two **physical states** that a reader can disting
   alt="Two views of a desk lamp show the dark bulb labeled 0 and the glowing bulb labeled 1."
   width={1942}
   height={809}
-  caption={<><strong>Figure 8.1</strong> The lamp represents `0` when off and `1` when on.</>}
+  caption={<><strong>Figure 8.1</strong> The lamp represents <code>0</code> when off and <code>1</code> when on.</>}
 />
 
 A second rule tells the software how to interpret the value. In the editor, `1` might mean “unsaved changes.” In a file's permissions, `1` in a particular position might mean “owner may read.”
@@ -49,7 +49,7 @@ A **copy** preserves the value in each position even when the physical represent
   alt="An empty square sits beside a dark bulb and a filled square sits beside a glowing bulb."
   width={1942}
   height={809}
-  caption={<><strong>Figure 8.2</strong> An empty square records `0` and a filled square records `1`. Both copies have length one bit.</>}
+  caption={<><strong>Figure 8.2</strong> An empty square records <code>0</code> and a filled square records <code>1</code>. Both copies have length one bit.</>}
 />
 
 A copy also records the value at a particular time. If the editor copies a flag while it is `1` and then saves the document, the original flag can change to `0` while the copy still contains `1`.
@@ -86,6 +86,19 @@ At 2.2 V the table gives us no such assurance. A particular chip may respond one
 
 The middle of the table has no third digit assigned to it. A signal changing from low to high will pass through intermediate voltages. Part of making this circuit work is arranging for the reader to take the value when the signal has settled into the appropriate range. The numbers here belong to this component under the stated conditions. Chips designed for other supply voltages can use quite different ranges.
 
+### How much voltage can the connection lose?
+
+To answer that, we need the output limits of the sender as well as the input limits of the receiver. Use two SN74HC74 chips with the same ground reference and 4.5 V supply. In section 6.5 of the data sheet, take the limits for −40 °C to 85 °C at the specified 4 mA load. A milliampere (mA) measures current. For a high output current flows out of the pin, and for a low output it flows in. The two directions have different voltage limits.
+
+| Sent value | Worst guaranteed output | Receiver requires | Remaining margin |
+| --- | --- | --- | --- |
+| High | At least 3.84 V | At least 3.15 V | 3.84 − 3.15 = 0.69 V |
+| Low | At most 0.33 V | At most 1.35 V | 1.35 − 0.33 = 1.02 V |
+
+Each difference is a **static noise margin**. It measures how far a settled level can move toward the uncertain region while still meeting the input specification. A disturbance that subtracts 0.75 V from a worst-case high leaves 3.09 V, outside the guaranteed high range. A disturbance that adds 0.75 V to a worst-case low leaves 1.08 V, still a guaranteed low. Losing a guarantee means we cannot predict the result from these limits alone.
+
+The same table gives a minimum high of 4.4 V at the much lighter load of 20 microamperes. Using that row would give a margin of 1.25 V. A designer who uses that number on the 4 mA connection overestimates the available margin by 0.56 V.
+
 ## Keeping the value after the signal changes
 
 To retain an input value after the wire changes, a circuit needs memory. The circuit must specify when to sample the input and how long to hold the result.
@@ -102,6 +115,22 @@ The clock in this example is a signal that switches between low and high. The im
 The third step is the reason to have a memory. The sender is free to prepare the next value while the receiver still has the previous one. Table 8-1 in the same data sheet describes the rule with a little upward arrow for the rising clock signal.
 
 This flip-flop is **volatile**. It needs power to retain its value. Capacity and retention describe different properties of memory. One bit specifies two possible values. How long a device keeps the chosen value depends on its design and operating conditions. Lesson 13 returns to that distinction.
+
+### When the next flip-flop can use the bit
+
+Connect the output `Q` of a first flip-flop through some logic to the data input `D` of a second one. Both receive the same rising clock edges. At one edge the first takes a new value and the second samples the previous result of the logic. The new value must propagate through the circuit in time for the *next* edge.
+
+A nanosecond (ns) is one billionth of a second. Keep the same supply and temperature range. Sections 6.7 and 6.9 give three times with different reference points.
+
+- **Setup time** is the minimum time `D` must already be stable before the sampling edge. Here it is 25 ns.
+- **Hold time** is the minimum additional time `D` must stay stable after that edge. This part specifies 0 ns. The setup requirement still applies.
+- **Clock-to-Q delay** measures the response of the output to the edge. Under the data sheet's test conditions, including a 50 pF capacitive load, allow up to 44 ns. The load measures how much charge the output must move for a given voltage change.
+
+Suppose the rising edges are 100 ns apart, reach both devices simultaneously and occur exactly on schedule. Measure time from the first edge. For the second device to sample at 100 ns, its input must be ready at 100 − 25 = 75 ns. The first device can use 44 ns of that interval. The logic and connections between them therefore have 75 − 44 = 31 ns available.
+
+A path taking at most 28 ns delivers the result by 72 ns, leaving 3 ns of **slack**. If the receiving clock edge comes 4 ns early, the deadline moves to 71 ns. A result arriving at 72 ns may still have a perfectly valid voltage by the sampling edge at 96 ns. It has been stable for only 24 ns. We have lost the guarantee of capturing this particular bit.
+
+This calculation checks the *latest* arrival. A separate hold check considers the *earliest* arrival of new data at the same edge, especially when the two clocks arrive at different times. Increasing the interval to the next edge helps the setup check but leaves that same-edge timing unchanged. The [Computation Structures notes on sequential logic](https://computationstructures.org/notes/sequential_logic/notes.html) derive both constraints.
 
 ## Why two independent bits give four patterns
 
@@ -182,6 +211,34 @@ One solution uses a **lock** shared by every task that reads or changes these fl
 
 Reliable hardware can read each bit correctly. Software still needs a rule for coordinating the reads and writes that together define a snapshot.
 
+### Two writers can lose an edit to a different bit
+
+A program can pack both flags into a single storage unit called a **word**. Assume each load retrieves the whole word at once and each store replaces it at once. A single load now gives a consistent pair. Updating just A still requires preserving B. To see why this is harder, consider two operations applied independently at each position.
+
+| Input bits | AND, both must be 1 | OR, at least one must be 1 |
+| --- | --- | --- |
+| `0` and `0` | `0` | `0` |
+| `0` and `1` | `0` | `1` |
+| `1` and `0` | `0` | `1` |
+| `1` and `1` | `1` | `1` |
+
+A **mask** is a pattern chosen to act on particular positions. To set A, combine the word with `10` using OR. The left bit becomes `1` and the right keeps its old value. To clear A, use AND with `01`. To inspect just A without changing the stored word, compute `word AND 10` and check whether the result is `10`.
+
+Suppose two workers mark their own documents modified. Each loads a word, computes an OR locally and stores a whole word. Allow their instructions to run in this order.
+
+| Operation | A's local copy | B's local copy | Shared word |
+| --- | --- | --- | --- |
+| Both load | `00` | `00` | `00` |
+| Each applies its mask | `10` | `01` | `00` |
+| A stores | `10` | `01` | `10` |
+| B stores | `10` | `01` | `01` |
+
+B preserved the value of A from the time of its *load*. At the time of its store that value was obsolete. This is a **lost update**. Even a reader that always sees complete words will now report the wrong state.
+
+A lock can protect the entire read, change and write. Another option is an **atomic read-modify-write** operation. Each such operation acts on the value left by its predecessor. With A first we get `00 → 10 → 11`. With B first we get `00 → 01 → 11`. Both orders preserve both edits.
+
+The [Linux kernel's atomic bit operations](https://docs.kernel.org/core-api/wrappers/atomic_bitops.html) illustrate a further distinction. Kernel code can use `set_bit` for an atomic update, whereas `__set_bit` requires the caller to handle concurrent access. Even `set_bit` alone does not order accesses to other memory. If a reader also needs the text corresponding to the flag, one straightforward design protects both the flag and the text with the same lock.
+
 ## Why each additional bit doubles the pattern count
 
 An additional position is **independent** if it can hold either value after every possible pattern of the earlier positions. Append one independent bit to `10` and the result can be `100` or `101`.
@@ -223,6 +280,22 @@ Suppose we also wish to distinguish a save that is waiting its turn from one tha
 
 Five states require at least three bits, since two give four patterns and three give eight. The interpretation also depends on the field. In the earlier pair of flags `10` meant only A had changes. In this status field it means one document is being saved.
 
+### Combinations of flags and legal transitions
+
+Now allow edits while a save is in progress, as in Lesson 7. Suppose only one save can run at a time. Define the left bit to mean “a save is running.” Define the right bit to mean “there are edits beyond the version covered by that save, or beyond the last saved version if idle.” These definitions replace the four labels above.
+
+| Event | Current version | Version being written | Last successful version | Bits |
+| --- | --- | --- | --- | --- |
+| Open | 17 | None | 17 | `00` |
+| Edit | 18 | None | 17 | `01` |
+| Start saving 18 | 18 | 18 | 17 | `10` |
+| Edit again | 19 | 18 | 17 | `11` |
+| Save succeeds | 19 | None | 18 | `01` |
+
+At `10` the right bit is zero even though version 18 could still be lost if the save fails. On failure with no intervening edits, the program must change `10` to `01`. Simply clearing the left bit would produce `00`. That would tell the reader that all changes were saved.
+
+An implementation can retain the three version identifiers in the table and compute the flags from them whenever it needs a report. After a success it first records which version was written, then compares the current version with that saved version. The two-bit report has discarded the version numbers. It cannot tell a completion handler which snapshot to mark saved.
+
 ## Three bits among a file's permissions
 
 One place an operating system puts several bits to work together is in the description it keeps of a file. Think back to the music player in Lesson 5. We wanted it to be able to read the playlist. Granting it the ability to change the playlist was a separate decision.
@@ -254,7 +327,7 @@ With three copies, the valid patterns are `000` and `111`. A reader can recover 
   alt="Three lit bulbs show 111. A dark middle bulb changes the reading to 101."
   width={1942}
   height={809}
-  caption={<><strong>Figure 8.7</strong> One error changes `111` to `101`. The two remaining ones determine the result.</>}
+  caption={<><strong>Figure 8.7</strong> One error changes <code>111</code> to <code>101</code>. The two remaining ones determine the result.</>}
 />
 
 For example, a sender encodes `1` as `111`. If the middle bit flips, the reader receives `101`. Two of the three values are `1`, so the reader recovers `1`.
@@ -262,6 +335,31 @@ For example, a sender encodes `1` as `111`. If the middle bit flips, the reader 
 Two errors can defeat this rule. If `111` becomes `100`, the majority is `0` and the reader returns the wrong value. A fault that flips every bit turns `111` into another valid pattern, `000`.
 
 We spent three positions on one answer and gained the ability to correct one wrong reading. With the permissions we spent three positions on three separate answers. Every possible pattern made sense there. A wrong reading in the middle of `111` would produce the entirely plausible permission pattern `101`, leaving no clue in the pattern itself that anything had gone wrong.
+
+### Calculating the cost of locating an error
+
+The **Hamming distance** between two patterns of equal length counts positions at which they differ. A single flipped bit changes a pattern by distance one. For each allowed pattern, called a **codeword**, list the readings that could result from zero or one error.
+
+| Sent | No error | One error |
+| --- | --- | --- |
+| `000` | `000` | `100`, `010`, `001` |
+| `111` | `111` | `011`, `101`, `110` |
+
+The rows have no reading in common. If they shared a reading, changing at most one bit to reach it and at most one more to reach the other codeword would connect the codewords in two flips. Their distance is three, so that is impossible. This explains why a [minimum distance of three suffices to correct one flip](https://computationstructures.org/notes/information/notes.html).
+
+Now try protecting four data bits at once. We need 16 codewords. At length `n` each requires `n + 1` distinct readings, one unchanged and one for each possible error position. At length six we would need 16 × 7 = 112 readings but have only 64. At length seven we need 16 × 8 = 128 and have exactly 128. Counting rules out six bits. To show seven really work, we need a construction.
+
+Number the seven positions from left to right. Place the four data bits `1011` in positions 3, 5, 6 and 7. Fill the other positions so that each row below contains an even number of ones. Each check includes just one of the positions we still need to fill.
+
+| Check | Positions checked | Data bits in that check | Required check bit |
+| --- | --- | --- | --- |
+| A | 1, 3, 5, 7 | `101` | Position 1 gets `0` |
+| B | 2, 3, 6, 7 | `111` | Position 2 gets `1` |
+| C | 4, 5, 6, 7 | `011` | Position 4 gets `0` |
+
+The resulting **Hamming (7,4) code** gives `0110011` for this input. If position 6 flips, we receive `0110001`. Check A still counts two ones. B now counts three and C counts one. The failed checks, called the **syndrome** when recorded as a bit pattern, identify the error. Only position 6 belongs to B and C but not A.
+
+In position order the possible single-error signatures are A, B, AB, C, AC, BC and ABC. They are all distinct. When the word arrives unchanged, all three checks pass. This argument works for every choice of the four data bits. Two errors can mislead the decoder. Flips at positions 2 and 4 also fail just B and C. Correcting position 6 then damages a data bit that arrived intact.
 
 ## Interpreting the same pattern as a number
 
@@ -274,7 +372,7 @@ Give the three positions weights of 4, 2 and 1 from left to right. Each `1` cont
   alt="The lit, dark and lit bulbs of 101 stand above the weights 4, 2 and 1."
   width={1942}
   height={809}
-  caption={<><strong>Figure 8.8</strong> For `101`, add the weights under the two lit bulbs to get 4 + 1 = 5.</>}
+  caption={<><strong>Figure 8.8</strong> For <code>101</code>, add the weights under the two lit bulbs to get 4 + 1 = 5.</>}
 />
 
 Compare `011`. It also contains two ones, but its value is 0 + 2 + 1 = 3. The difference comes from which positions contribute to the sum.

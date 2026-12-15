@@ -76,6 +76,21 @@ This is one of the decisions involved in **allocation**, the division of limited
 
 Meanwhile, the editor has to remember the space. If its turn ended just before you pressed r, the caret must still be one place beyond the g when the editor gets to handle that input. The player can use the same core and write new sound into its own memory. The separate address spaces in [Lesson 5](/os/working-in-isolation/) let the editor's work survive the player's turn. Giving a program time to run and limiting the memory it can change matter at the very same instant.
 
+### A schedule that works once can still exhaust the buffer
+
+Return to the 12 milliseconds of buffered sound. Suppose the editor always has another 5 milliseconds of work and the scheduler keeps repeating the same two turns. Count each new audio block only when the player delivers it. Assume the device can begin a block at the exact instant the previous one ends.
+
+| Delivery time (ms) | Sound left just before delivery (ms) | Sound ready just after (ms) | Silence since last delivery (ms) |
+| --- | --- | --- | --- |
+| 8 | 12 − 8 = 4 | 10 | 0 |
+| 16 | 10 − 8 = 2 | 8 | 0 |
+| 24 | 8 − 8 = 0 | 6 | 0 |
+| 32 | 0 | 6 | 2 |
+
+The third delivery meets its deadline exactly. The next block must arrive by time 30. At time 29 the player has just started its turn. It needs 3 milliseconds and has only 1 left. Once the device runs out, the amount waiting stays at zero. The remaining 2 milliseconds of the delay become an audible gap.
+
+There are two timing constraints here. To keep up indefinitely the player needs 3 milliseconds of processor time for every 6 milliseconds of playback, half the core. It receives only three eighths. A larger initial buffer can delay the first gap. It cannot make up for a persistent shortage. Even with half the core on average, a single long wait can exhaust a small buffer. With 6 milliseconds queued and 3 needed to prepare a block, the player can afford at most 3 milliseconds of other work before that block is due, including any interruptions during its turn.
+
 ## Taking a snapshot when Save begins
 
 This editor takes a **snapshot**, a copy of the document at the moment it handles Save. It copies the whole text, including spaces. The caret, Find field and undo history stay in memory. The editor finishes the copy before processing another edit.
@@ -93,6 +108,20 @@ While the editor writes `spring rain` to a file, you type an s. The working copy
 Suppose the editor also numbers the changes. Call the version ending in n version 17. The extra s makes version 18. The save carries the number 17 along with its copy of the text, so when the work finishes the editor can tell which request succeeded. These numbers are private reminders for the editor. They will never appear in `note.txt`.
 
 If the save succeeds, the editor can record that it saved version 17. The window is already at version 18. A mark beside the title indicating unsaved work should stay there. Otherwise, a user closing the window could lose the s after seeing the editor report a perfectly successful save. The system responsible for writing the file has no way to make this comparison on the editor's behalf. It was only ever given the text ending in n.
+
+### When a second save starts before the first one finishes
+
+A version number lets the editor identify a snapshot. To keep the file current, the editor also needs a rule for the order in which saves take effect. Give each save its own temporary file. Assume they run independently for a moment.
+
+1. The first save copies version 17. A delay in storage holds up the work.
+2. You type s and press Save again. Version 18 finishes first. Opening `note.txt` now gives `spring rains`.
+3. The delayed save finishes and replaces `note.txt` with version 17. The last letter has disappeared from the file, even though both saves succeeded.
+
+An editor that merely remembers the largest version number it has seen finish would record 18. Its window and its record agree, so it would remove the unsaved mark, just when that warning is needed.
+
+One design keeps a **queue** of save requests for each destination. The queue holds a snapshot and a version number for each request, in acceptance order. Only the first request may proceed with the save. While 17 runs, typing can continue and 18 can wait. After 17 succeeds, the editor records 17, compares it with the current 18 and leaves the warning visible. It then processes 18. If 18 fails before replacing the file, the editor still knows which version it last saved. If it succeeds and no further typing occurred, the two numbers finally match.
+
+This rule covers one editor that assigns a fresh number to every edit. Undoing an edit could bring back identical text under a different number. Such an editor may conservatively display an unsaved mark until it compares the text or tracks the undo history as well.
 
 For the remaining steps, assume the snapshot and working copy both contain `spring rain` and there are no further edits.
 
@@ -124,7 +153,21 @@ For a small example, let the first answer be 8. Count through the initial word, 
 
 Starting again with the whole phrase at that next position would have given us `spring rspring rain`. The count returned by the first write tells the editor both how much work remains and where to resume in the text it has prepared. The [Linux description of a write](https://man7.org/linux/man-pages/man2/write.2.html) covers such partial results. We have chosen a small one to make the break easy to see.
 
-Now look up the two names in Figure 7.5. The editor has finished supplying every byte. A reader asking for the familiar name still gets only six.
+### Deciding which bytes to retry after an interruption
+
+Keep a counter `done` for the number of bytes accepted so far. At the start of each call the first `done` bytes of the snapshot must match the entire temporary file. Its current write position must equal `done` too. These conditions hold at zero because the editor created an empty file and is the only writer. Passing the suffix starting at index `done` with length `11 − done` preserves both conditions whenever a call succeeds. Index zero names the first byte.
+
+Compare three possible outcomes of the Linux write request for `ain`. In the first two, a signal interrupts the write. A signal is a notification that can cause a program to run a handler in the middle of its usual work. In the third case, the device has no space for even the first byte. The return value and, on failure, the error code tell the editor how to proceed.
+
+| Result of the call | New `done` | Next request |
+| --- | --- | --- |
+| `−1` with error `EINTR` | 8 | All 3 bytes of `ain` |
+| `1` because the system wrote `a` before interruption | 9 | The 2 bytes of `in` |
+| `−1` with error `ENOSPC` | 8 | Stop saving and report the space shortage |
+
+A return of `−1` signals failure. Subtracting one from the counter would cause the editor to send the r again. A return of zero with bytes still pending also needs explicit handling. This editor stops and reports lack of progress, since blindly repeating an unchanged request could keep the save running indefinitely.
+
+Once `done` reaches 11, look up the two names in Figure 7.5. A reader asking for the familiar name still gets only six bytes.
 
 <Figure
   src="/images/os/document/temporary-file.webp"
@@ -154,6 +197,17 @@ The editor encodes the space you typed between the words as one byte. The file s
 
 Our editor waits for a successful result from `fsync` on the new file. It closes the descriptor for that file and checks the result too, since [closing a file on Linux](https://man7.org/linux/man-pages/man2/close.2.html) can report an earlier error. If all has gone well, the new file's contents have reached storage. At this point, opening `note.txt` still returns a descriptor for the original file.
 
+### A write error can arrive after the last byte was accepted
+
+Consider a separate attempt in which the two writes again return 8 and 3. Assume both update the same cached page, a unit of memory that holds part of a file. No one changes that page again. Linux tracks two conditions that explain the interval between accepting the bytes and learning the result of the storage operation.
+
+- **Dirty** means the page contains changes waiting to be written to storage. Both writes can contribute to a single dirty page.
+- **Writeback** means the system is transferring changes to storage. In the ordinary sequence described in the [Linux virtual file system documentation](https://docs.kernel.org/filesystems/vfs.html#handling-errors-during-writeback), the kernel can clear the dirty flag when it starts writeback. At that moment the transfer can still fail.
+
+Suppose the device reports an input/output error during that transfer. Both earlier calls have already returned. The kernel records the error so a later `fsync` on the temporary file can report it as `EIO`. The editor cannot infer that the first eight bytes reached storage and only the last three failed. There may have been only one transfer for both writes.
+
+The generic Linux machinery keeps track of which errors each open file description has already seen. Once `fsync` has reported an error, a second call through the same open description can return success if no new error occurs. That result alone cannot tell the editor whether the failed data was rewritten. Our editor stops this save before replacement, retains the snapshot and offers to write a fresh temporary file after the underlying problem is resolved. It checks `close` once. On Linux, retrying a failed close can accidentally close a different file if the system has already reassigned the number.
+
 ## Atomic replacement changes future lookups
 
 A successful `rename` changes which file a path identifies. Existing descriptors keep referring to the files their holders opened. Suppose the preview opens `note.txt` immediately before this operation and waits to read.
@@ -179,6 +233,21 @@ The familiar name was needed to obtain each reference. After that step a read ca
 Suppose the first reader wants the new words. It could go back to the beginning of the file it has open and read every byte again. It would get `spring` again. To follow the change made by our editor it needs a fresh lookup of the name. Closing the old descriptor and opening `note.txt` again gives it that lookup.
 
 That explains the preview at the start of the lesson. It may already have read the old text and kept it in memory. It could also have kept just a reference to the old file until after the save finished. A window showing the older word fits either history.
+
+### A second name for the original file
+
+Make one change to the example. Before saving, create a [hard link](https://man7.org/linux/man-pages/man2/link.2.html) called `also.txt` for `note.txt`. Both directory entries now identify the same file. On a single Linux file system we can distinguish files that exist at the same time by their [inode numbers](https://man7.org/linux/man-pages/man7/inode.7.html). An inode holds information about a file, including its length and the count of directory entries that name it. Let the original have inode number 61 and the new file 94.
+
+| Name or reference | Before replacement | After replacement |
+| --- | --- | --- |
+| `note.txt` | 61 | 94 |
+| `also.txt` | 61 | 61 |
+| `.note-temp` | 94 | Gone |
+| Preview's open file | 61 | 61 |
+
+Read down the first column of numbers. Inode 61 appears three times but has a link count of two. The preview holds an open reference, which does not add a name. After replacement the count falls to one. Inode 94 has one name both before and after.
+
+Close the preview and open `also.txt` for the first time. It still yields `spring`. This eliminates an old open descriptor as the explanation for that result. The old file still has a name of its own. If instead the editor had changed the contents of inode 61 directly, both names would expose the change. The choice of save method affects other names even when no other program is running.
 
 ## Directory synchronization and durability after power loss
 
@@ -223,6 +292,16 @@ Each row is a separate trial. In the first row, replacement leaves the temporary
 Both methods produce `spring rain` for a new reader after a successful save. A reader that already has the original file open can observe intermediate results during an in-place rewrite. With replacement, the editor writes those intermediate results only to the temporary file. The preview's existing descriptor still refers to the original file containing `spring`.
 
 Atomic replacement still allows a **lost update**. Suppose two editors both read `spring`. One prepares `spring rain` and the other prepares `spring wind`. The first replaces `note.txt` and the second replaces it again a second later. Each replacement is atomic. A new reader now sees `spring wind`, and the addition of `rain` has been lost. As in Lesson 5, the second editor would need a way to detect or prevent conflicting changes.
+
+### Coordinating two editors across replacements
+
+A **lock** can give one editor at a time permission to proceed under an agreed rule. On a local Linux file system, cooperating editors can use an exclusive [`flock` lock](https://man7.org/linux/man-pages/man2/flock.2.html). This lock is advisory. A program that ignores the agreement can still modify the file if its ordinary permissions allow it.
+
+Suppose the first editor locks the original file, inode 61. It replaces `note.txt` with inode 94 and continues working while holding the lock. The second editor opens `note.txt` and successfully locks inode 94. Each holds an exclusive lock on a different file. The two requests never competed.
+
+Instead, both editors can agree on a separate file, `.note-lock`, that stays in place across saves. Each editor opens that file and obtains the exclusive lock before checking the current document. While holding the lock it opens `note.txt` afresh and compares all its bytes with the original bytes it started editing. If they agree, the editor can complete the replacement and directory sync before releasing the lock. If they differ, it keeps its edits and reports a conflict.
+
+In our example the second editor expected `spring` and reads `spring rain`. It stops before publishing `spring wind`. Holding the same lock from the comparison through the replacement closes the interval in which another cooperating writer could have changed the result. Comparing only bytes still misses changes to permissions and a change followed by a restoration of identical bytes. The rule detects a specific conflict in document contents.
 
 ## Reading the saved bytes after a restart
 
