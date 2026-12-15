@@ -6,7 +6,7 @@ lessonNumber: 7
 summary: "An editor writes a complete version to a temporary file and replaces the original name. Learn which version an open file descriptor reads and why Linux needs separate synchronization steps for file data and the directory."
 ---
 
-Saving a document involves three decisions. Which edits belong in the file? When should other programs see them? When can the editor report that the changes will survive a power failure? In the Linux editor we will examine, each question has a different answer.
+The editor says “Saved.” A preview reads `spring`. A second preview reads `spring rain`. The editor itself shows `spring rains` and still warns about unsaved changes. **All four observations can be correct.** To explain how, we need to say which version the editor promised to save, which file each reader opened and what a restart would recover.
 
 <Figure
   src="/images/os/document/two-views.webp"
@@ -16,23 +16,27 @@ Saving a document involves three decisions. Which edits belong in the file? When
   caption={<><strong>Figure 7.1</strong> The new word has reached the screen. A fresh reader still finds the shorter version under the saved name.</>}
 />
 
-Suppose `note.txt` contains `spring`. When you press Save, the editor copies the current text, `spring rain`, into a separate area of memory. It writes that copy to a temporary file, synchronizes the file with storage, then replaces the directory entry for `note.txt`. It synchronizes the directory before reporting success.
+Start one step earlier, at Figure 7.1. The editor has accepted the word `rain`. Opening `note.txt` still yields `spring`. Over the next few moments three events will divide this history into intervals.
 
-The preview opened `note.txt` before the replacement. Its open reference still identifies the original file. Even if it waits until after the save to start reading, it gets `spring`. Opening the name again gives it `spring rain`. We can explain both results by examining what the system records when a program opens a file.
+1. **Capture** fixes the text the editor will write. A later keystroke can change the window independently.
+2. **Publication** changes the file a fresh lookup of `note.txt` will find.
+3. **Acknowledgment** tells the user that the published version should survive a sudden loss of power.
 
-## Opening a path and reading through a file descriptor
+An editor can choose a weaker meaning for “Saved.” Here we require the third promise, so we have to justify every step between the first and the third.
 
-Use an ordinary file in the Documents folder on a local Linux file system. It contains the six letters `spring` with no trailing line break. Only the editor changes this file. Automatic saving and recovery are off, as in [Lesson 2](/os/editing-and-saving/).
+## Which object does each reader hold?
 
-You choose Documents and then `note.txt`. The editor asks the operating system to open the file at that location for reading. A folder, also called a **directory**, keeps track of names and what they refer to. The operating system looks up the name in the chosen directory, checks access along the way and, if the request succeeds, gives the editor a **handle**. This is a reference the editor can use to ask for work on the file it just opened.
+Take the six bytes of `spring`, with no newline, in a regular file in an existing Documents directory. Assume the directory and this initial version are already durable. Use a local Linux file system, one editor and a private directory whose names nobody else changes. As in [Lesson 2](/os/editing-and-saving/), disable autosave and recovery. We will relax the single-writer assumption later.
 
-From here on we will use a local Linux file system for details that vary between computers. On Linux the handle our editor uses is a small number called a **file descriptor**. Suppose the editor gets 5. The operating system has a table for this process in which entry 5 now leads to the open file. The editor can say, in effect, “Read from 5.” The [Linux description of opening a file](https://man7.org/linux/man-pages/man2/open.2.html) explains how this reference continues to work even if the name later changes.
+A **directory** associates names with files. To open a path, the kernel resolves its components and checks access. A successful [Linux open](https://man7.org/linux/man-pages/man2/open.2.html) creates an **open file description** that records the selected file, a current byte offset and status flags. The process receives a **file descriptor**, a small integer indexing its own table of references to such descriptions.
+
+Suppose the editor receives 5 and a preview in a different process also receives 5 from a separate open. Each 5 is meaningful in its own table. Reading six bytes in the editor advances its offset from 0 to 6. The preview's offset stays at 0. Later we will change the directory entry and ask what the preview can read from that position.
 
 Using descriptor 5, the editor reads the bytes, decodes the text and builds a working copy in memory. It closes the descriptor. The editor keeps two things for later use. Editing changes the working copy. Saving uses the remembered path to select a destination.
 
-## Input focus determines which text changes
+## Which input events advance the document version?
 
-The editor directs text input to the field that has focus. To see the effect, start with `spring` in the document, an empty Find field and no selection. Press the r key once in each of two trials.
+A useful version counter must follow changes to the text being saved. Counting keystrokes would be a mistake. With `spring` in the document and an empty Find field, tap r once in each of two trials. Leave the selection empty.
 
 When your finger presses the key, the keyboard reports a change. When your finger lifts, it reports another. The [Linux input event documentation](https://docs.kernel.org/input/event-codes.html) distinguishes a press, a release and a repeat. An ordinary quick tap gives the system more than one fact about the key. The editor still inserts just one r.
 
@@ -52,13 +56,13 @@ Click just after the g and the document becomes `springr`. Click in Find and the
 
 Now return to the original six letters, put the caret after the g and type the space followed by r, a, i and n. The editor advances the caret after each insertion. It remembers enough about the changes to let you undo them. It also prepares a new picture of the line for the display. The screen can show the whole phrase while the file in Documents is still six letters long.
 
-## Scheduling the editor and an audio player on one core
+## Can a save wait while the editor keeps responding?
 
-While you type, the operating system schedules the editor and a music player on one processor core. Each runs for part of the time. The audio device can continue playing previously prepared sound while the editor runs. To avoid a gap, the player must supply its next block before that sound runs out.
+In this design a worker can wait for storage while the editor handles input. Even on one core their work can interleave. To see why the order matters, add a music player with a deadline we can calculate. The physical audio device keeps consuming queued sound while other code runs.
 
-The sound device has enough music waiting to play for another 12 milliseconds. A millisecond is a thousandth of a second. The music player needs 3 milliseconds on the core to prepare and deliver the next piece. Each piece adds 6 milliseconds of sound to the waiting supply. The editor has 5 milliseconds of work ready, including drawing the line. These are invented times to make the order visible.
+Use illustrative times in milliseconds (ms). Initially the queue holds 12 ms of sound. Each block requires 3 ms of processor time and supplies 6 ms of sound on completion. The editor has 5 ms of runnable work, including redrawing the line. A worker sleeping throughout this interval uses no time on the core. Ignore switching costs.
 
-Ignore the time it takes to switch programs. If the editor runs first, the next audio block arrives after `5 + 3 = 8` milliseconds.
+With the editor first, the next delivery occurs at `5 + 3 = 8` ms. Predict whether repeating this choice indefinitely keeps the music playing.
 
 <Figure
   src="/images/os/document/queued-audio.webp"
@@ -103,13 +107,15 @@ $$
 
 Here $\max$ selects the largest value in brackets. With $t_k=8k$ and $P=6$, the expression becomes $2k+6$. Four deliveries require 8, 10, 12 and 14 ms respectively. Starting with 14 ms would cover all four. No finite buffer covers every delivery if that schedule repeats forever. If delivery times vary, the largest requirement can occur in the middle of the run.
 
-There are two timing constraints here. To keep up indefinitely the player needs 3 milliseconds of processor time for every 6 milliseconds of playback, half the core. It receives only three eighths. A larger initial buffer can delay the first gap. It cannot make up for a persistent shortage. Even with half the core on average, a single long wait can exhaust a small buffer. With 6 milliseconds queued and 3 needed to prepare a block, the player can afford at most 3 milliseconds of other work before that block is due, including any interruptions during its turn.
+The player needs at least half the core in the long run and receives three eighths. Even half on average could hide one arbitrarily long delay. A design that waits for storage on the input thread has a related problem. A single slow sync can delay the next keystroke. Moving the wait to a worker reduces that delay and introduces a new question. What if the editor changes the text while the worker reads it?
 
-## Taking a snapshot when Save begins
+## Capturing a version while editing continues
 
-This editor takes a **snapshot**, a copy of the document at the moment it handles Save. It copies the whole text, including spaces. The caret, Find field and undo history stay in memory. The editor finishes the copy before processing another edit.
+Imagine the worker copying a document in two halves. It reads `spring` from `spring rain`. The user replaces the entire phrase with `winter snow`. The worker copies the last five bytes and produces `spring snow`. Both reads were individually accurate. The resulting document never existed in the editor.
 
-While the editor writes `spring rain` to a file, you type an s. The working copy becomes `spring rains`. The snapshot still ends in n.
+Our editor prevents this by making a **snapshot** under the same exclusion rule used for edits. It copies the text and its version together before processing the next edit. The worker receives an immutable copy. A second full copy costs memory proportional to document length. An editor with immutable chunks could instead retain a reference to the current tree of chunks, at the cost of keeping old chunks alive.
+
+Let the user type s after capture. The snapshot still ends in n.
 
 <Figure
   src="/images/os/document/save-snapshot.webp"
@@ -119,31 +125,29 @@ While the editor writes `spring rain` to a file, you type an s. The working copy
   caption={<><strong>Figure 7.4</strong> The final s belongs to a later edit. Completing the save on the left still leaves a change to save on the right.</>}
 />
 
-Suppose the editor also numbers the changes. Call the version ending in n version 17. The extra s makes version 18. The save carries the number 17 along with its copy of the text, so when the work finishes the editor can tell which request succeeded. These numbers are private reminders for the editor. They will never appear in `note.txt`.
+Call these versions 17 and 18. The numbers belong to editor memory. Only the text goes into `note.txt`. Track two numbers, the current revision and the last revision whose save the editor has confirmed. While the destination is known to hold that confirmed version, equality is sufficient to clear the unsaved mark.
 
-If the save succeeds, the editor can record that it saved version 17. The window is already at version 18. A mark beside the title indicating unsaved work should stay there. Otherwise, a user closing the window could lose the s after seeing the editor report a perfectly successful save. The system responsible for writing the file has no way to make this comparison on the editor's behalf. It was only ever given the text ending in n.
+The worker reports success for 17. The window holds 18, so the mark stays. The kernel never saw the extra s and cannot make this comparison. The editor must also keep the mark when the destination's state is uncertain, a case we will encounter after publication.
 
-### When a second save starts before the first one finishes
+### Why completion order can make the file older
 
-A version number lets the editor identify a snapshot. To keep the file current, the editor also needs a rule for the order in which saves take effect. Give each save its own temporary file. Assume they run independently for a moment.
+Suppose each worker has a private temporary file and both are free to publish. Trace the destination after each step.
 
 1. The first save copies version 17. A delay in storage holds up the work.
 2. You type s and press Save again. Version 18 finishes first. Opening `note.txt` now gives `spring rains`.
 3. The delayed save finishes and replaces `note.txt` with version 17. The last letter has disappeared from the file, even though both saves succeeded.
 
-An editor that merely remembers the largest version number it has seen finish would record 18. Its window and its record agree, so it would remove the unsaved mark, just when that warning is needed.
+The largest completed number is 18. The last published number is 17. Comparing the window with the maximum would hide an unsaved edit.
 
-One design keeps a **queue** of save requests for each destination. The queue holds a snapshot and a version number for each request, in acceptance order. Only the first request may proceed with the save. While 17 runs, typing can continue and 18 can wait. After 17 succeeds, the editor records 17, compares it with the current 18 and leaves the warning visible. It then processes 18. If 18 fails before replacing the file, the editor still knows which version it last saved. If it succeeds and no further typing occurred, the two numbers finally match.
+A **queue** per destination gives a simple ordering proof. Process requests in acceptance order, allowing the next to publish only after the preceding one finishes. After the first successful request the name selects its version. Each subsequent success replaces it with the next accepted version, and a failure before publication leaves the previous selection intact. Stop the queue if the outcome after publication is uncertain. Under these rules the last confirmed version advances in order. Serializing the whole save also makes a small request wait behind a large one. Parallel preparation with ordered publication can shorten the wait, at the cost of extra temporary space and coordination.
 
-This rule covers one editor that assigns a fresh number to every edit. Undoing an edit could bring back identical text under a different number. Such an editor may conservatively display an unsaved mark until it compares the text or tracks the undo history as well.
+We assign a fresh number even to Undo. Thus unequal numbers can represent identical bytes. To remove that conservative warning the editor could compare contents or track the saved point in its undo history.
 
-For the remaining steps, assume the snapshot and working copy both contain `spring rain` and there are no further edits.
+## What must be true before publication?
 
-## Permission to read and permission to replace
+Follow version 17 alone from here. The destination still holds `spring`. Our first invariant is that **every failure during preparation leaves the old destination intact**. A convenient way to enforce it is to write a separate file in the same directory. The old file can continue occupying space even after replacement if a preview still holds it open.
 
-This save requires permission to create a file and replace a name in the target directory. An editor may have permission to read a file in that directory and still be denied either operation.
-
-Preparing the new version in a separate file keeps the original intact if the editor stops halfway through a write. Both files use space until the replacement, and the old file may continue using space while another program has it open.
+This choice changes the permissions the editor needs. It must be able to create a new file and replace an existing directory entry.
 
 Imagine that you can open a note in a shared folder at school. You can look up names there and read the note. The school has reserved the right to add and replace files in that folder for the teacher. You can still edit the copy in memory. When you press Save, the operating system rejects the editor’s request to create a temporary file in the shared folder.
 
@@ -155,17 +159,15 @@ Back in your own Documents folder, assume the editor has the access it needs and
 
 The editor requests a new file called `.note-temp` in the same directory as `note.txt`. On a local Linux file system it can combine [the `O_CREAT` and `O_EXCL` flags](https://man7.org/linux/man-pages/man2/open.2.html) when opening the file. Together these options mean that creation fails if the name already exists. The editor can then try a different name without overwriting another file. The check and creation form one atomic operation. If two editors try the same name, at most one can succeed as long as that name stays in place.
 
-## Encoding the text and handling a partial write
+## Proving the temporary file contains exactly the snapshot
 
 The editor **encodes** its snapshot by converting the text into a sequence of bytes. It uses [UTF-8](https://www.rfc-editor.org/rfc/rfc3629.html), an encoding in which each lowercase English letter and each ordinary space occupies one byte. We assume the editor adds no file signature or final line break.
 
 Six bytes for `spring`, one for the space and four for `rain` give us eleven bytes in all. This convenient match between the two counts depends on our choice of text. Lessons 10 and 11 will let us count the bytes of a word even when its characters take different amounts of room.
 
-Suppose the editor offers all eleven bytes to the operating system in one request to write to the open temporary file. Along with the bytes it supplies the descriptor for that file and the number eleven. The system reports how many bytes it accepted. A positive count can leave work to do.
+Let the first [Linux write](https://man7.org/linux/man-pages/man2/write.2.html) accept 8 of the 11 offered bytes. The temporary file contains `spring r`, with its offset just after r. Offering the whole buffer again could produce `spring rspring rain`. Offering only `ain` and receiving a count of 3 yields the intended bytes.
 
-For a small example, let the first answer be 8. Count through the initial word, the space and the r. The new file now contains `spring r`. The next position for writing is just after the r. The editor still owes the file three bytes, the letters `ain`. It supplies those three, and the second answer is 3. The counts now add up to the eleven bytes the editor prepared.
-
-Starting again with the whole phrase at that next position would have given us `spring rspring rain`. The count returned by the first write tells the editor both how much work remains and where to resume in the text it has prepared. The [Linux description of a write](https://man7.org/linux/man-pages/man2/write.2.html) covers such partial results. We have chosen a small one to make the break easy to see.
+A final length check alone is weak. Sending three bytes from the beginning on the second call would yield `spring rspr`, also eleven bytes. We need a claim about the contents after **every** call.
 
 ### Deciding which bytes to retry after an interruption
 
@@ -191,9 +193,9 @@ $$
 R_{i+1}=L-(d_i+r)=R_i-r
 $$
 
-For $L=11$ and $d_1=8$, we have $R_1=3$. A one-byte success leaves $R_2=2$. An interruption before any transfer instead gives $r=0$ and leaves $R_2=3$. Here $r$ counts actual progress even when the call reports an error. Every positive result decreases the remaining count by at least one, so at most $L$ positive results are possible. The argument puts no limit on the number of interruptions.
+For $L=11$ and $d_1=8$, we have $R_1=3$. A one-byte success leaves $R_2=2$. An interruption before transfer means $r=0$ and $R_2=3$. We model only successful buffered writes and interruptions with zero transfer. Other errors terminate this attempt. At most $L$ calls can make positive progress. No such bound applies to interruptions.
 
-Once `done` reaches 11, look up the two names in Figure 7.5. A reader asking for the familiar name still gets only six bytes.
+The prefix condition proves **safety**. If the loop reaches zero remaining, the bytes are correct. **Liveness**, eventual completion, additionally requires the calls to return and enough of them to make progress. Even at successful termination Figure 7.5 still has two names.
 
 <Figure
   src="/images/os/document/temporary-file.webp"
@@ -207,9 +209,9 @@ Suppose instead that the second write had failed for lack of space. The editor c
 
 This way of preparing a complete replacement appears in real software. The [Qt documentation for saving a file](https://doc.qt.io/qt-6/qsavefile.html) describes how its normal temporary file approach handles an error during writing. Our editor also promises durability. If power fails immediately after the editor reports success, the saved text must still be available after restart.
 
-## What a successful file sync confirms
+## When can the editor trust the bytes?
 
-A successful `write` reports how many bytes the operating system accepted. A reader may already see all eleven bytes in `.note-temp` while the only updated copy of the file data is in volatile memory. Volatile memory loses its contents when power fails.
+Try to verify a save by opening `.note-temp` and reading back all eleven bytes. This test can catch the wrong suffix. It can also pass on a machine whose only copy of the updated data is in volatile memory, which loses its contents on power failure.
 
 There are now two different uses of memory worth keeping apart. The editor has its own text ready for editing. The operating system also uses memory to hold the contents of files. On Linux, ordinary reads and writes go through this second area, called the [page cache](https://docs.kernel.org/mm/page_cache.html). If the editor exits, the operating system can keep working with the file data in its cache. If the computer abruptly loses power, both uses of ordinary main memory are in trouble.
 
@@ -234,11 +236,11 @@ Suppose the device reports an input/output error during that transfer. Both earl
 
 The generic Linux machinery keeps track of which errors each open file description has already seen. Once `fsync` has reported an error, a second call through the same open description can return success if no new error occurs. That result alone cannot tell the editor whether the failed data was rewritten. Our editor stops this save before replacement, retains the snapshot and offers to write a fresh temporary file after the underlying problem is resolved. It checks `close` once. On Linux, retrying a failed close can accidentally close a different file if the system has already reassigned the number.
 
-## Atomic replacement changes future lookups
+## The instant a lookup changes its answer
 
-A successful `rename` changes which file a path identifies. Existing descriptors keep referring to the files their holders opened. Suppose the preview opens `note.txt` immediately before this operation and waits to read.
+Call the original file A and the prepared file B. The editor asks Linux to [rename](https://man7.org/linux/man-pages/man2/rename.2.html) `.note-temp` to `note.txt`, replacing the existing **directory entry**, the association between the name and its file. Model the change of the destination as a single instant within the successful call. This instant is the **linearization point** for publication.
 
-The editor asks the operating system to rename `.note-temp` to `note.txt` in Documents, replacing the existing entry. That last word, **entry**, means the association in the directory between a name and the file it identifies. The file system changes which file the familiar name identifies. After a successful replacement the temporary name is gone.
+Before this point the destination selects A. After it the destination selects B. A lookup that overlaps the call can resolve on either side. This model concerns the destination alone. It gives no simultaneous snapshot of all the names a program might look up in separate calls.
 
 For an ordinary file on our local Linux file system, this replacement is **atomic** with respect to looking up the destination name. An open of `note.txt` that overlaps the change can reach the old file or the new file. There is no intervening moment when the replacement itself leaves that name missing. Since we finished preparing the second file first and nobody else is changing either file, an opener gets access to one complete version.
 
@@ -275,11 +277,9 @@ Read down the first column of numbers. Inode 61 appears three times but has a li
 
 Close the preview and open `also.txt` for the first time. It still yields `spring`. This eliminates an old open descriptor as the explanation for that result. The old file still has a name of its own. If instead the editor had changed the contents of inode 61 directly, both names would expose the change. The choice of save method affects other names even when no other program is running.
 
-## Directory synchronization and durability after power loss
+## From a visible replacement to a durable one
 
-The rename makes the new file visible immediately. To reopen it by name after a power failure, the system must also preserve the updated directory entry on storage.
-
-The file synchronization completed before `rename`. It covered the eleven bytes and the file length. The later change to Documents requires its own synchronization.
+Now cut power after a new reader sees `spring rain`. What connects this observation to the file we will find at restart? Even if all eleven bytes of B are safe, recovery must also follow the name to B. The earlier file sync preceded the change to Documents.
 
 <Figure
   src="/images/os/document/durable-directory.webp"
@@ -291,15 +291,32 @@ The file synchronization completed before `rename`. It covered the eleven bytes 
 
 Our editor has a descriptor for Documents itself. It asks for `fsync` on that directory and waits for success. The [Linux manual for synchronization](https://man7.org/linux/man-pages/man2/fsync.2.html) explains why synchronizing a file alone can leave its directory entry outstanding. We kept both names in one directory, so there is just one directory involved in the rename.
 
-Here is the full promise of our particular editor. We have an existing Documents folder on a local file system that supports these operations, a drive that honors requests for persistent storage and no further changes to the note. The editor reports success after the new file has been written and synchronized, the name replaced and the changed directory synchronized, with the results checked along the way. At that point the design calls for `note.txt` to yield `spring rain` even after a sudden loss of power. This property is called **durability** with respect to that failure.
+### What each possible interruption tells us
 
-A failure of the final synchronization deserves a different message from a refusal to create the temporary file. In the first case the new words may already be visible under the familiar name. The editor lacks confirmation that the change will survive power loss. In the second case the old file has been left alone. A single message saying “Save failed” would give the reader very little help in telling those situations apart.
+Assume the file system supports file and directory synchronization, the storage stack honors persistence requests, and a power loss destroys volatile state without damaging stable data. Exclude other writers and prior unhandled errors. Let $F$ denote successful file sync, $R$ successful replacement, $D$ successful directory sync and $K$ the acknowledgment. Write $\prec$ for “finishes before the next action starts.” After all bytes have been accepted, the editor enforces
 
-A power cut before the last confirmation also leaves us short of information. The directory change might already have reached storage. We cannot infer from the missing confirmation that the old word will come back. Predicting the available results at intermediate points requires details of how a particular file system records changes and recovers after a crash. Lesson 118 returns to this distinction between atomic replacement and durability.
+$$
+F\prec R\prec D\prec K
+$$
 
-## How rewriting the original changes what a reader sees
+It also checks close between $F$ and $R$. The first ordering ensures that any version this editor publishes has already passed file sync. The second puts the changed entry within the directory sync. The third ensures that every acknowledgment has both confirmations behind it. Together these establish **durability after acknowledgment** under our assumptions.
 
-A file descriptor identifies an open file. Its contents can change. To test this, give the editor permission to write the original file directly and keep the preview's opening time fixed.
+| Last completed step | Fresh open while running | What can we promise after power loss? |
+| --- | --- | --- |
+| File sync, before rename starts | `spring` | Original destination untouched |
+| Rename, before directory sync | `spring rain` | New binding unconfirmed |
+| Directory sync, before acknowledgment | `spring rain` | New binding and bytes durable |
+| Acknowledgment | `spring rain` | Same guarantee, now reported |
+
+The middle rows explain two different uncertainties. If directory sync fails, the editor should tell the user that the new version is visible and persistence is uncertain. If power fails *after* sync but before notification, a user who saw no confirmation can still recover the new version. Absence of a reply is insufficient evidence for rollback.
+
+Move acknowledgment just before directory sync. A system allowed to defer the directory change could recover the old name binding after reporting success. This one permitted history defeats the proposed shortcut. The exact set of intermediate recovery states depends on the file system. [Pillai and colleagues](https://www.usenix.org/conference/osdi14/technical-sessions/presentation/pillai) tested persistence properties across six Linux file systems and found substantial variation.
+
+A recovery test should therefore record the last completed step outside the failing system and compare the reopened bytes after a controlled crash. Killing just the editor leaves kernel caches alive. Such a test exercises process failure and can miss precisely the interval in the second row.
+
+## Which guarantees depend on the save method?
+
+Keep the preview's opening time fixed. Change the editor so it has write access to the original file and modifies it directly.
 
 The preview opens the original `note.txt` for reading. Its position in the file is at the beginning. As before, it pauses without reading a single byte. The editor opens that same file for writing, shortens it to zero length, writes the eleven bytes, synchronizes the file and finishes. Only then does the preview take its first look at the contents.
 
@@ -329,9 +346,9 @@ Instead, both editors can agree on a separate file, `.note-lock`, that stays in 
 
 In our example the second editor expected `spring` and reads `spring rain`. It stops before publishing `spring wind`. Holding the same lock from the comparison through the replacement closes the interval in which another cooperating writer could have changed the result. Comparing only bytes still misses changes to permissions and a change followed by a restoration of identical bytes. The rule detects a specific conflict in document contents.
 
-## Reading the saved bytes after a restart
+## Testing what recovery can reconstruct
 
-Assume the editor successfully synchronized the new file, replaced the name and synchronized the directory. After a power failure and restart, the editor must reconstruct the text from the saved bytes.
+Assume the directory sync succeeded and power failed before the editor could acknowledge the save. Even if nobody saw the acknowledgment, the recovered directory and file should now pass a byte-for-byte comparison with snapshot 17.
 
 The editor opens `note.txt` in Documents. The operating system looks up the name in the directory and finds the replacement file. It locates the file data on the drive and can cache it again as it reads. [Lesson 3](/os/files-and-devices/) explains how the file system maps positions within a file to locations on storage.
 
@@ -358,16 +375,14 @@ Before the restart the caret was after the final n and Undo was available. When 
 
 All three histories can give exactly the same eleven bytes. Even an editor that reads every last byte correctly would have no basis in this file for choosing among them. Keeping an editing history across restarts would require saving additional information somewhere.
 
-## Three jobs in one ordinary save
+## Reconstructing the four observations
 
-To predict what a preview will show, check when it opened the file and whether the editor replaced that file or modified it directly. To predict what survives a power failure, check which changes reached persistent storage. These questions illustrate three operating system responsibilities.
+Place the first preview's open before publication and its first read after acknowledgment. It still reads `spring`. Place the second open after publication. It reads `spring rain`. Insert the final s after capture and before acknowledgment. The editor correctly reports saving 17 and keeps the warning for 18. One ordering explains every observation.
 
-**Abstraction** lets programs use a common set of operations across devices with different physical layouts. The editor can open a path and read bytes using a file descriptor without knowing how the drive stores data. The distinction between looking up a path and using an existing descriptor explains why the preview could still read `spring` after the replacement.
+Now change a single fact. Suppose both previews used fresh opens of the same destination after acknowledgment, read to the end and obtained different bytes. Under our assumptions that history is impossible. Check for a cached display, a second writer or a different path before blaming the drive. A successful read alone still cannot establish durability.
 
-**Allocation** determines how uses of a limited resource fit together. The editor needed processor time to handle the r. The player needed a turn soon enough to keep Wind going. Both needed memory between turns. During the save the file system also needed room for a second file while the first one still existed. Even with only one person using this computer, several requests could compete for time or space.
+The OS **abstraction** that matters here is the distinction between name and open reference. **Allocation** constrains how much waiting and extra space the protocol can afford. **Protection** determines who can replace a name or interfere with an assumed private snapshot. None of those layers decides which edits belong to version 17. The editor supplied that rule.
 
-**Protection** limits the changes each participant can make. Preparing the next piece of Wind left the caret where the editor had put it. The preview could read `spring` without gaining access to the editor's private snapshot. The same editor that could alter text in its own window could be refused permission to create a file in the teacher's folder.
-
-The seventh byte of `spring rain` encodes a space. To recover it after power loss, the drive needs a physical state that a reader can distinguish from the states used for other data.
+The seventh byte of the saved text encodes a space. Our argument assumed storage could reproduce that byte. What makes the physical evidence for even one bit reliable?
 
 [**Lesson 8**](/os/physical-states-and-bits/) explains how a device represents a bit with two distinguishable states and how to count the patterns several bits can represent.

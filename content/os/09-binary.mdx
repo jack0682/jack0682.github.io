@@ -6,7 +6,9 @@ date: 2026-12-15
 summary: "Read and write unsigned binary numbers, calculate the largest value that fits in a field and trace how a file offset advances with each read."
 ---
 
-**Binary** is a way to write numbers using the digits `0` and `1`. For whole numbers, start at the right with a weight of 1 and double the weight at each step to the left. Add the weights of the positions containing `1`. In binary `101`, those positions contribute 4 and 1, so the value is 5.
+A file has eleven bytes. A reader asks for seven starting at offset ten. Its check adds ten and seven, compares the answer with eleven and accepts the request. How could working hardware produce that decision? In a four-bit field the stored sum is one. We need to explain both where the sixteen went and how to write a check that works at any width.
+
+Start with a smaller request. In **binary** the digits `0` and `1` count units, pairs, groups of four and so on from right to left. The pattern `101` requests five bytes if the field counts bytes. Its two ones contribute four and one.
 
 <Figure
   src="/images/os/binary/five-checkers.webp"
@@ -18,7 +20,7 @@ summary: "Read and write unsigned binary numbers, calculate the largest value th
 
 The **base** determines which digits are available and how the weights grow. Decimal uses ten digits, `0` through `9`, and multiplies the weight by ten at each step. Binary uses two digits and multiplies by two.
 
-In [Lesson 8](/os/physical-states-and-bits/) three independent bits gave us eight patterns. Interpreting them as **unsigned integers** gives each pattern a distinct value from 0 through 7. We will derive that range and use the same rules to interpret file permissions, byte counts and positions within a file.
+In [Lesson 8](/os/physical-states-and-bits/) we counted eight patterns for three independent bits. To use those patterns as **unsigned integers** we must show that they give exactly the values zero through seven, each once. That proof will also tell us how to compare file positions, extract a field and follow a carry across a register boundary.
 
 ## Decimal place value and the role of zero
 
@@ -34,7 +36,7 @@ The calculation is 1 × 100 + 0 × 10 + 1 × 1 = 101. The figure represents the 
   caption={<><strong>Figure 9.2</strong> The empty middle place keeps the two ones apart. The left one counts a whole group of a hundred.</>}
 />
 
-Removing the middle zero changes `101` to `11`. The first `1` now contributes 10 because it is one position to the left of the units digit. Removing the zero reduced the value by 90 even though that zero contributed nothing directly.
+Removing the middle zero turns `101` into `11`. The first `1` moves from hundreds to tens, losing 90. A digit that contributes zero still fixes the positions of all digits to its left. Keep that distinction in mind when we decide which zeros a file format can omit.
 
 ## Why binary weights double
 
@@ -52,11 +54,17 @@ In binary the largest digit is `1`. Adding one to `1` produces a carry immediate
 
 The same rule applies at every position. Two contributions of 2 combine into one contribution of 4. Two of 4 combine into one of 8. The weights from right to left are therefore 1, 2, 4, 8, 16 and so on.
 
-Number the positions from zero at the right. Position *k* has weight 2ᵏ because reaching it takes *k* doublings from 1. The first three weights are 2⁰ = 1, 2¹ = 2 and 2² = 4.
+Number positions from zero at the right. Let $n$ be a positive whole number of bits and at position $i$ write the digit $b_i$, either zero or one. Starting at one and doubling $i$ times gives the weight $2^i$. The unsigned value $V$ is the sum of the contributions
+
+$$
+V=\sum_{i=0}^{n-1} b_i\,2^i
+$$
+
+The sum runs over every position exactly once. If the field counts bytes, one unit of $V$ means one byte. Counting blocks would change the unit while leaving the arithmetic intact.
 
 ## Evaluating binary 101
 
-Align the digits of `101` with weights 4, 2 and 1. Multiply each digit by its weight and add the products. The result is 1 × 4 + 0 × 2 + 1 × 1 = 5. The zero keeps the leftmost `1` in the fours place.
+For `101` the weights are 4, 2 and 1. The sum is 1 × 4 + 0 × 2 + 1 × 1 = 5. A request field containing these digits tells us how much the caller wants. Later we will put the number actually delivered in a separate field.
 
 <Figure
   src="/images/os/binary/binary-tray.webp"
@@ -77,7 +85,7 @@ We will give totals in decimal and mark binary patterns in context. In source co
 
 ## How much a single bit changes the value
 
-Changing a bit from `1` to `0` subtracts its weight. Changing it from `0` to `1` adds its weight. Start with `101`, which has value 5, and change one bit at a time.
+Because each term in the sum contains just one digit, changing one bit adds or subtracts exactly its weight. Start at `101`, worth 5, and perform two successive changes.
 
 1. Clear just the fours bit to get `001`. The new value is 5 − 4 = 1.
 2. Set just the twos bit to get `011`. The new value is 1 + 2 = 3.
@@ -100,19 +108,25 @@ The **least significant bit** (LSB) is the rightmost bit, with weight 1. The **m
 
 Compare `101000` with `100111`. The common prefix `10` contributes the same amount to both numbers. The first differing bit from the left has weight 8. The first number gains 8 there, while the second gains every lower weight, 4 + 2 + 1 = 7. The first number wins by one even in the most unfavorable arrangement of the remaining bits.
 
-This argument works at any position. Let `W` be the weight of the first difference. Every lower weight together adds up to `W − 1`. To see why, write ones in all the lower positions and add one. The carry clears those ones and reaches exactly the position with weight `W`. Subtract the one we added to recover the original sum. Even if all the lower bits favor the other number, the difference in the higher position is decisive.
+Here is a proof for any first difference at position $j$. Let $S$ be the sum of all weights below it, with the convention that for $j=0$ we take $S=0$. For a nonempty sum, doubling shifts each power up one place. Subtract the original. Every intermediate power cancels, leaving
+
+$$
+2S-S=2^j-1
+$$
+
+The identity also holds for an empty sum. The advantage $2^j$ therefore survives even a disadvantage of $S$ in the lower bits. Distinct patterns of equal width always have distinct values. We have proved uniqueness and obtained a comparison algorithm at the same time.
 
 This gives a comparison procedure. Align the units positions, filling empty high positions with zeros. Scan from the left until a pair differs. The value with `1` in that pair is larger. Reaching the right edge with no difference means equality. Alignment matters when the widths differ. Comparing the first printed digits of `0111` and `11` directly would favor the second number. Once aligned as `0111` and `0011`, the first difference is at weight 4 and favors the first number.
 
 ## Decoding Linux file permissions
 
-Linux stores separate permission bits for the owner, the group and others. We will examine the three lowest permission bits of a regular file. These describe permissions for others.
+Does a larger field value mean more permissions? Linux stores separate bits for the owner, the group and others. Examine the lowest three permission bits of a regular file, which describe permissions for others.
 
 For this regular file, take the bits in the order read, write, execute. The first records permission to read the contents. The second records permission to change them. The third records permission to run the file as a program. The [Linux manual for file mode bits](https://man7.org/linux/man-pages/man2/chmod.2.html) gives these three bits for others the values four, two and one. They occupy just one part of a larger record.
 
 For `101`, read and execute are set and write is clear. Adding 4 and 1 gives 5. Going in reverse, decompose 5 as 4 + 1 to recover exactly which permissions are set.
 
-Changing the value to 3 gives `011`. Read is now clear and write is set. Execute remains set. A smaller number can grant a permission that the larger number lacked.
+Changing 5 to 3 gives `011`. Read disappears, write appears and execute stays set. Numeric comparison produces an order even for permission sets where neither contains the other. To test whether a mask `x` contains every permission requested by `y`, use `(x AND y) == y`. Each requested one must survive the AND.
 
 To check a particular permission, examine its bit. The operating system's final decision also depends on which permission class applies and on other checks, such as the path permissions in [Lesson 5](/os/working-in-isolation/).
 
@@ -135,7 +149,7 @@ The [Linux creation rule for open](https://man7.org/linux/man-pages/man2/open.2.
 
 ## Adding one to 011 produces two carries
 
-A binary counter starts at `000`. Adding one repeatedly gives `001`, `010` and `011`. To compute the next value, add one at the right and follow each carry to the left.
+For an offset, arithmetic order does have the meaning we need. Moving forward one byte should increase the value by one. Starting at `000`, the first three steps give `001`, `010` and `011`. Watch how many positions the fourth step changes.
 
 1. In the ones place, 1 + 1 gives binary `10`. Write `0` and carry 1.
 2. In the twos place, the original 1 plus the carry gives `10` again. Write `0` and carry 1.
@@ -170,11 +184,41 @@ Read the result bits upward to get `0100`. The last carry has weight 16. Includi
 
 In a **ripple-carry adder** each column passes its carry to the next. Consider `1111 + 0001`. The lowest column generates a carry, and each remaining column has exactly one operand bit set. Each passes along whatever carry it receives. The highest result may have to wait for every preceding carry to settle.
 
-The operand bits alone tell us how each column will treat a carry. Two zeros always produce zero carry, two ones always produce one, and unequal bits pass the incoming carry through. A [carry-lookahead circuit](https://computationstructures.org/notes/tradeoffs/notes.html) uses those facts for whole groups. For two neighboring columns, a carry leaves the pair if the higher column generates one, or if it passes through a carry from the lower column. That lower carry can itself be generated locally or passed through from the input. The hardware can evaluate these conditions in parallel, trading additional logic for a shorter chain of dependent calculations.
+### Computing carries in parallel
+
+A [carry-lookahead circuit](https://computationstructures.org/notes/tradeoffs/notes.html) can predict the effect of a whole group before the incoming carry arrives. Describe one column by two bits. Start with both bits clear. Set $g=1$ if both operands are one, so the column **generates** a carry. When the operands differ the column **propagates** its incoming carry $c$, so set $p=1$. The other case, two zeros, kills the carry. Using $\lor$ for OR and $\land$ for AND, the output function is
+
+$$
+f(c)=g\lor(p\land c)
+$$
+
+For adjacent groups let $L$ denote the lower group and $H$ the higher. A carry passes through $L$ first. Substitute its output into the input of $H$ and distribute AND over OR. The combined generate and propagate bits are
+
+$$
+g=g_H\lor(p_H\land g_L)
+$$
+
+$$
+p=p_H\land p_L
+$$
+
+These two bits summarize a group of any length because the combined function has the same form. Composition is associative. For three groups, either grouping evaluates the same nested functions on each possible input. Order still matters. A low generator followed by a high killer outputs zero. Swapping them outputs one.
+
+To compute every carry in `1111 + 0001`, start at the right with one generator and three propagators. In the first round each column with a lower neighbor combines with it, using the previous round's summaries. The two lowest columns now form a generator. In the second round the two highest, both propagators, combine with that generator. The four-column group generates a carry of weight 16.
+
+Count one two-group combination as one step, with unlimited parallel hardware and no wire delay. In round one combine summaries one position apart, then two apart, then four, doubling the distance each time. After $k$ rounds each position covers the last $2^k$ columns ending there, stopping at the low edge. This follows by joining adjacent spans from the preceding round. Once all spans reach the low edge, every output carry is known for a zero initial carry.
+
+For $n=2^m$ columns, with integer $m\ge1$, this network needs $m$ rounds. Eight columns use 7 + 6 + 4 = 17 combinations in three rounds. In general the total is
+
+$$
+\sum_{i=0}^{m-1}(n-2^i)=nm-n+1
+$$
+
+A serial accumulation uses only $n-1$ combinations with the same number of dependent steps. With at most two inputs per combination, the number of original columns influencing one output can at most double per round. Any column can decide the final carry if every higher column propagates. Thus $m$ rounds are necessary in this model. A real clock budget must also include generating the input pairs, forming sums, wiring and loads as in Lesson 8.
 
 ## The range of an unsigned field
 
-Three bits have eight patterns. Listing them in increasing order shows why the maximum is seven.
+Our circuit computed a carry of weight 16. Where can it go if a register has only four positions? First inspect a smaller register. List its eight three-bit patterns in order.
 
 | Decimal value | Binary | Sum of weights |
 | --- | --- | --- |
@@ -191,7 +235,7 @@ The two low bits cycle through `00`, `01`, `10` and `11` twice. With a leading `
 
 These ranges meet without a gap or overlap. Adding another position of weight 8 gives two ranges, 0 through 7 and 8 through 15. Every value appears exactly once at each fixed width.
 
-For *n* bits the unsigned range is **0 through 2ⁿ − 1**. There are 2ⁿ patterns and one represents zero. The [C++ working draft on unsigned integers](https://eel.is/c++draft/basic.fundamental) gives the same range for an unsigned type with *n* value bits.
+The sum of all $n$ weights is $2^n-1$ by the cancellation argument. All $2^n$ patterns give distinct integers between zero and that maximum, exactly as many as the interval contains. This proves coverage. The [C++ working draft on unsigned integers](https://eel.is/c++draft/basic.fundamental) specifies the same range and arithmetic modulo $2^n$ for an unsigned type with that many value bits.
 
 Adding one to `111` gives `1000`, which exceeds the three-bit range. A counter that retains only the low three bits wraps to `000`. A program that needs the exact count must detect the carry or use enough bits to hold the result.
 
@@ -220,7 +264,7 @@ For $w=4$, take $a=6$, $b=15$ and $c=1$. Then $u=22=16+6$. The stored value equa
 
 ## Converting decimal 13 to binary in two ways
 
-To write a positive integer in binary, start with the largest power of two that fits. For 13 that is 8, since 16 exceeds 13. Four positions with weights 8, 4, 2 and 1 are sufficient. Three would reach only 7.
+We have proved a representation exists and is unique. To construct it for a positive integer we can start at either end. From the left, choose the largest power of two that fits. For 13 that is 8, since 16 exceeds 13. Four positions suffice and three reach only 7.
 
 At each position compare the remaining amount with the weight. If the weight fits, write `1` and subtract it. Otherwise write `0` and leave the remainder unchanged. Move to the next smaller weight.
 
@@ -246,7 +290,7 @@ Stop when the quotient reaches zero. The first remainder belongs at the right, s
 
 ## Leading zeros and fixed-width fields
 
-To store binary `101` in a five-bit field, align the units position with the right edge and fill the two positions on the left with zeros. The result is `00101`. These **leading zeros** preserve the value of an unsigned integer.
+Uniqueness holds at a specified width. Across widths `101` and `00101` both mean 5. To widen an unsigned field, align the units positions and add **leading zeros** at the left.
 
 <Figure
   src="/images/os/binary/leading-zeros.webp"
@@ -298,7 +342,7 @@ For $x=174$, $p=2$ and $w=3$, this gives $43\bmod 8=3$. At the lowest position $
 
 ## Appending a bit and shifting left
 
-Appending `0` to the **right** of `101` gives `1010`. Every old digit moves one position to the left relative to the units place. Each weight doubles, so the value changes from 5 to 10. Appending `1` gives `1011`, which adds one more for a total of 11.
+Field extraction discarded low positions by division. Appending a digit reverses that operation if enough room remains. Appending `0` to the right of `101` gives `1010`. Every weight doubles, taking 5 to 10. Appending `1` gives `1011`, the length of our eleven-byte file.
 
 <Figure
   src="/images/os/binary/last-place.webp"
@@ -321,7 +365,7 @@ The four-bit shift discards zero. The three-bit shift loses a contribution of 8,
 
 ## Reading binary digits from left to right
 
-A program can evaluate a binary number as digits arrive, starting with the most significant bit. Initialize a running total to 0. For each incoming bit, double the total and add the bit. The total always equals the value of the digits read so far, provided the calculation has enough space.
+A streaming reader needs only a running total. Its invariant is that the total equals the exact value of the prefix already consumed. Zero represents the empty prefix. Doubling and adding the next bit preserves the invariant by the append rule, provided the mathematical result fits.
 
 For `1011`, the four updates are 2 × 0 + 1, 2 × 1 + 0, 2 × 2 + 1 and 2 × 5 + 1.
 
@@ -352,7 +396,7 @@ The reader must separately reject an empty input and any character outside `0` a
 
 Linux measures the [size of a regular file](https://man7.org/linux/man-pages/man7/inode.7.html) in bytes. In [Lesson 7](/os/a-document-from-key-to-disk/), `note.txt` contains `spring rain` in UTF-8 without a final newline. Each of the ten letters and the space occupies one byte, so the length is 11 bytes, binary `1011`.
 
-Suppose a program opens this file and repeatedly requests up to 5 bytes at a time. The file stays unchanged and no other task moves the reading position. We use four-bit numbers for this example because they cover 0 through 15. Linux uses wider fields for these quantities.
+We can now trace the reader. It repeatedly requests up to five bytes. Assume the file stays unchanged and no other task moves the reading position. Our hypothetical four-bit fields represent all inputs to each step. Linux uses wider fields. Watch which additions must fit for the offset to remain correct.
 
 The requested count is `0101`. The position starts at `0000`. After each successful read, add the **returned count** to the previous position to find the next position.
 
@@ -377,9 +421,21 @@ The first row has `0101` in three columns. They happen to be equal because the r
 
 Suppose a reader needs exactly five bytes starting at offset 8. The first would be at 8 and the last at 12. Write the requested interval as `[8, 13)`, including 8 and excluding 13. The file occupies `[0, 11)`. Their overlap is `[8, 11)`, the three bytes `ain`. A [Linux pread call](https://man7.org/linux/man-pages/man2/pread.2.html) can request that range at an explicit offset without changing the open file's current offset. A return of three is a successful transfer but leaves the requested five-byte record incomplete.
 
-An exact-record reader can check a proposed start and count against a known stable length using two comparisons on nonnegative values. Reject a start beyond the length. Then subtract the start from the length and reject a count greater than the remainder. At offset 8 that gives 11 − 8 = 3. At offset 11 it admits only an empty interval.
+Return to the opening request. Let $N$ be a stable file length, $a$ the starting offset and $b$ the count, all nonnegative integers in bytes representable in the same unsigned field. We permit empty records at positions through the end. Exact arithmetic requires $a+b\le N$. Our four-bit reader computed $10+7=17$, lost the carry of weight 16 and accepted the stored end 1. Even checking the start first would have let that sum through.
 
-The order protects the arithmetic. In our four-bit model, start 10 plus count 7 wraps from 17 to 1. Comparing that wrapped end with 11 would accept an invalid interval. Subtracting first without checking the start has a similar problem. Length 11 minus start 12 wraps to 15. Checking the start first ensures the subtraction is exact. If the file can shrink after this check, the actual return count still decides how much data is available.
+Use two checks in order. Stop immediately if the first fails.
+
+$$
+a\le N
+$$
+
+$$
+b\le N-a
+$$
+
+The first guarantees that subtraction stays between zero and $N$. Adding $a$ back on paper shows that the second is then equivalent to the exact bound. Conversely, any valid request satisfies the first because its count is nonnegative. The two checks accept precisely the valid requests. At offset 10 only one byte remains, so seven fails. Offset 11 permits only an empty request. Trying subtraction first at offset 12 would wrap $11-12$ to 15.
+
+This proof applies to a snapshot of the length. If the file shrinks, an exact-record reader still has to handle short reads and end of file. If another writer replaces bytes without changing the length, even receiving the expected count cannot establish which version was read.
 
 ## Bits for a length and bits for the data
 
@@ -391,6 +447,6 @@ A four-bit length field reaches 15 bytes. For 16 bytes the length becomes binary
 
 Take a 256-byte file. The first byte is at offset 0, so the last byte is at offset 255. Eight bits can identify any of the 256 individual bytes, from `00000000` through `11111111`.
 
-After reading that last byte, the offset advances from 255 to 256, equal to the file length. Including this end position gives 257 possible positions from the start through the end of the file. The offset now needs nine bits to hold `100000000`.
+After reading that last byte, the offset advances from 255 to 256. The 257 legal boundaries need nine bits to hold the final `100000000`. That extra position serves the same purpose as the missing carry in our opening example. When choosing a field width, include every result the interface promises to represent, especially the position just beyond the last byte.
 
 [Lesson 10](/os/bytes-and-data-size/) applies the same calculation to an eight-bit byte. Its 256 patterns represent unsigned values from 0 through 255. We will use bytes to measure the space required by larger pieces of data.

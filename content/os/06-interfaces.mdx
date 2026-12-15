@@ -6,9 +6,9 @@ date: 2026-12-15
 summary: "Trace Linux open, read and close calls on a nine-byte playlist. Then use a two-pixel image to distinguish a failed read from a complete read of an incomplete file."
 ---
 
-A **file interface** specifies how a program asks the operating system to open a file, read bytes and close it. It defines the arguments and results of each operation, including how to report an error. A **file format** specifies how to interpret the bytes as data, such as song titles or pixel colors.
+A player opens `playlist.txt`, receives four bytes, four more and finally one byte. It then reports that it cannot find `Rain`. The directory contains `Rain.wav`. A second player receives exactly the same nine bytes in groups of six and three and starts playing the recording. Two things have changed between runs, the boundaries of the reads and the rule used to find a song. We can isolate the effect of each.
 
-A player can read all of `playlist.txt` successfully and still report that it cannot find the first recording. The first line contains `Rain`. The recording's filename is `Rain.wav`. What happens next depends on the rule the player uses to interpret a line.
+A **file interface** defines the arguments, effects and results of operations such as opening, reading and closing a file. A **file format** defines how a sequence of bytes represents data. For our playlist the format needs a rule to separate entries and a rule to interpret each entry. The first rule determines where `Rain` ends. The second determines whether the program should search a catalog or open a path literally.
 
 <Figure
   src="/images/os/interfaces/missing-extension.webp"
@@ -20,9 +20,9 @@ A player can read all of `playlist.txt` successfully and still report that it ca
 
 The player in [Lesson 5](/os/working-in-isolation/) treats each entry as a title. It looks up Rain in a music library and opens `Rain.wav`. A second player treats each entry as an exact filename. Its request to open `Rain` fails because the folder has no file by that name.
 
-To locate the failure, track each operation separately. Which path did the player open? How many bytes did it receive? How did it turn them into a second path?
+We will derive a condition under which changing the read sizes cannot change the parsed entries. The derivation depends on the reader receiving each byte once, in order. A preview that shares the file offset can violate that premise. An image decoder will expose a second problem. A byte that separates two fields in one part of the file can be a color value in the next.
 
-## How one Open command leads to several system calls
+## Separating the playlist read from the recording lookup
 
 The Open command in the player's user interface starts a sequence of operations. On Linux a player can use three **system calls**, requests that the kernel handles on behalf of the program.
 
@@ -60,7 +60,7 @@ Now suppose you preview `note.txt` too. The system is free to issue 3 again. If 
 
 The Linux descriptions of [open](https://man7.org/linux/man-pages/man2/open.2.html) and [close](https://man7.org/linux/man-pages/man2/close.2.html) give the rules for this use and reuse of a number. The number has meaning within a particular running program and for a particular interval of time. The editor can keep the preview for far longer.
 
-## Reading a nine-byte file into a four-byte buffer
+## Deriving the offset and the valid buffer range after a read
 
 The player opens the playlist independently. To reconstruct the two titles, it must count the bytes returned by each read.
 
@@ -89,7 +89,7 @@ The player reserves a temporary area of memory called a **buffer**. It asks for 
 
 The third read writes `d` into the first byte of the buffer. The other three positions may still contain `Win` from the second read. Processing all four positions would append `dWin` to `Win` and produce the incorrect title `WindWin`.
 
-On a positive return value `n`, consume exactly the first `n` bytes. The offset also advances by `n`. The three positive results add up to `4 + 4 + 1 = 9` bytes.
+Let $o$ denote the starting offset in bytes and $n$ the positive return value from [`read`](https://man7.org/linux/man-pages/man2/read.2.html). With a request for four bytes, $1\le n\le4$. The valid buffer indices are 0 through $n-1$. They correspond to file offsets $o$ through $o+n-1$. The next offset is $o+n$. This accounts for each of the nine bytes in the table. The three old bytes after `d` have no corresponding offset in the third transfer.
 
 We can predict the number of calls in this trace. Let $N$ be the file size in bytes, a nonnegative integer. Start at offset zero and request a fixed positive integer $b$ bytes on every call. Assume a stable regular file, no errors and a read that always returns as many bytes as the request and remaining data allow. After $m$ calls we can have received at most $mb$ bytes. The smallest whole number of calls with $mb\ge N$ gives the number $m$ of calls that actually return data.
 
@@ -99,7 +99,7 @@ $$
 
 The ceiling $\lceil u\rceil$ rounds a number $u$ up to the smallest integer at least that large. With $N=9$ and $b=4$, the quotient is 2.25. The fraction requires a third call. A loop that stops only on a zero return needs $m+1$ calls, four here. For eight bytes the second call fills the buffer exactly and the third confirms end of file. For an empty file $m=0$ and the first call returns zero. If a read can return fewer bytes while more remain, the formula gives only a lower bound. For example, three bytes followed by three and then two would take three data calls for eight bytes.
 
-## How the player recognizes complete lines
+## Parsing a record across an arbitrary number of reads
 
 The player keeps a partial line between calls. After the first read it has `Rain`. Both `Rain` and `Rainbow` start with these four bytes, so it needs another read to determine the end of the title.
 
@@ -111,11 +111,41 @@ A short read can occur before the end of a file. When the count is positive, pro
 
 Give the player room for six bytes instead. A possible first answer now contains Rain, the line feed and W. The next contains `ind`. A final request returns zero. The player has finished the first entry one request earlier and had to keep only a single letter of the second across that boundary. We still hear the same two songs if the player knows how to find them. The person preparing a playlist can choose where to end a title without knowing how much room the player has for a read.
 
+### Proving that read boundaries preserve the result
+
+Define a small streaming parser. To remove ambiguity, each LF ends one entry, even an empty one. At EOF we accept a nonempty unfinished entry, and a trailing LF adds no extra entry. For this proof the input consists of ASCII bytes and the program has room for every title. We examine the entries before resolving them to songs.
+
+Represent parser state as $s=(L,u)$, where $L$ is the ordered list of completed entries and $u$ is the unfinished byte string. Initially both are empty. For an ordinary byte append it to $u$. For LF append $u$ to $L$ and clear $u$. The **invariant** after any prefix of the file is that $L$ contains exactly the fields terminated by LF so far and $u$ is the suffix following the last LF, or the entire prefix if there has been no LF.
+
+The invariant holds for zero bytes. A byte other than LF extends only the suffix. LF makes exactly that suffix a completed field and leaves an empty suffix. These cases cover every byte, so induction establishes the claim after every prefix. The end of a read makes no change to either component.
+
+Start in state $s$, process the byte string $x$ and denote the resulting state by $F(s,x)$. Defer the EOF action. Write $xy$ for $x$ followed by another string $y$. Applying the same byte transitions in the same order gives
+
+$$
+F(s,xy)=F(F(s,x),y).
+$$
+
+Repeated application removes any number of read boundaries. Finish exactly once upon confirmed EOF. If the first four bytes of `Rainbow` arrive alone, finishing on that boundary would commit `Rain` too soon. The remaining `bow` could never repair the committed entry.
+
+We can count the different read traces the proof covers. Fix a four-byte request size and allow any positive result up to that size and the remaining length. Let $a_j$ count ordered sequences of positive return values totaling $j$ bytes. The empty sequence gives $a_0=1$. Define $a_j=0$ for negative indices. Partition the possibilities by the final return value $r$. Removing that last read leaves a sequence totaling $j-r$ bytes, so for $j\ge1$,
+
+$$
+a_j=\sum_{r=1}^4 a_{j-r}.
+$$
+
+| Bytes $j$ | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Traces $a_j$ | 1 | 1 | 2 | 4 | 8 | 15 | 29 | 56 | 108 | 208 |
+
+The last count is $108+56+29+15=208$. All 208 partitions in this model must produce the same entries. The count says nothing about their relative likelihood on a particular file system. Errors and retries require separate rules.
+
 Many programs use a **library**, a collection of instructions other people have already written for common tasks. A library can offer the player a convenient operation such as reading one line. In the six-byte example, it could give the player the first line and quietly keep the W for the next call. The [Python library for working with files](https://docs.python.org/3/library/io.html) gives examples of services like this, including keeping extra data in a buffer and turning bytes into characters. The people writing a player can work in lines while the operating system continues to work in bytes.
 
 ### Accounting for bytes that the library has read ahead
 
 Follow the six-byte case through a simple library that reads whole lines of bytes, including the LF when present. Let `K` be the kernel's next file offset and `B` the number of bytes already fetched but still held by the library. If this library alone reads sequentially from offset zero, `K − B` is the number of bytes it has handed to the player.
+
+To see why, start both counts at zero. A fetch of $n$ bytes adds $n$ to both counters and leaves the difference unchanged. Handing $h$ buffered bytes to the caller reduces the buffered count by $h$ and increases the difference by precisely $h$. Those are the only two actions allowed to move the counters in this model.
 
 | Last step | K | B | Bytes delivered so far |
 | --- | ---: | ---: | ---: |
@@ -137,7 +167,7 @@ Suppose instead that the library is still the only reader and holds W. Its next 
 - A return of `-1` with `errno` equal to `EINTR` means that a signal interrupted this request before any data arrived. If the player still wants to continue, it can retry while retaining W.
 - A return of `-1` with `EIO` reports an input/output error. The library has no evidence that W is a complete title. More generally, the interface makes no guarantee about the file offset after an error. Blindly continuing as though every failed request preserved the position would be unsafe.
 
-An application can build a replacement playlist separately and install it only after all reads and format checks succeed. This choice costs space for both lists during loading. It also lets the old queue continue playing when a read fails halfway through a replacement.
+An application can build a replacement playlist separately and install it only after all reads and format checks succeed. This costs space for both lists during loading. It also lets the old queue continue playing when a read fails halfway through a replacement. The prefix invariant established above guarantees a correct partial parse. Publishing a complete playlist needs the stronger fact that the stream ended successfully and the final state was accepted.
 
 ## Why independent opens have separate offsets
 
@@ -191,7 +221,7 @@ By the time the second player reports trouble, it has made two quite different r
 
 Change just the first line of the saved list to `Rain.wav`. The second player can now find the first recording. Leave the music library arranged by title, with an entry under Rain and none under Rain.wav. The first player now has trouble. It looks for a song whose title includes the period and all three letters after it.
 
-Both versions of the list are easy for a person to read. Both follow the rule about separating entries with a line feed. Even agreement on the characters in every entry leaves room for a disagreement about what each entry means. For two programs to exchange playlists reliably, the person writing the list needs to know which kind of name the reader expects.
+Both inputs obey the line grammar proved above. The semantic difference appears in the next function. A catalog lookup maps a title to a recording path using library data. A literal lookup treats the entry itself as the name within a chosen directory. A reproducible diagnosis should record the derived path and the outcome of the second open. Changing the read buffer cannot reconcile the two naming rules.
 
 An image format also defines how to group values and what each group means. With just two pixels, we can calculate exactly how many values a complete image requires.
 
@@ -254,6 +284,8 @@ In the table, `·` stands for one space and `↵` for one LF. Each symbol occupi
 At offset 15 the running number is zero, just as it was before the first digit. Without the flag the decoder might discard that green component altogether. By offset 18 the first three components have been accepted and the viewer can form the first pixel. The second pixel becomes complete only at offset 26.
 
 The maximum also tells us when a component cannot possibly be valid. Suppose the final digits are `256`. After `25` only a digit from 0 through 5 can follow without exceeding 255. A decoder can check this *before* multiplication. Divide the maximum by ten to get quotient 25 and remainder 5. Reject a further digit if the running number exceeds 25, or if it equals 25 and the new digit exceeds 5. This matters when using a storage location of limited size. A calculation that first stores 256 into an unsigned eight-bit field can leave zero there, hiding the invalid input from a later check.
+
+For a general limit $M$, let $q=\lfloor M/10\rfloor$ and $r=M\bmod 10$. With accumulator $v$ and next digit $d$ from 0 to 9, a legal step requires $10v+d\le M$. Substitute $M=10q+r$. If $v<q$, even 9 gives a value below $10q$. If $v>q$, even 0 exceeds $M$. At equality accept precisely when $d\le r$. The check uses only comparisons before arithmetic in the destination type. It applies equally when the digit arrives in a new buffer.
 
 ## How the width determines where a row ends
 
@@ -336,7 +368,35 @@ The digits, spaces and line feed here each take one byte. Those sixteen bytes le
 
 Yet a single byte on this computer can already hold the value 255. The *raw* version in the [PPM specification](https://netpbm.sourceforge.net/doc/ppm.html) makes use of that fact. For our maximum of 255, the part describing the colors consists of six bytes. The first byte has value 255, the next four have value zero and the last has value 255. The reader already knows how much space each value takes. It needs no spaces between them.
 
-The raw version begins with `P6`. The width, height and maximum are still written in digits. After the single line feed we have chosen to end that header, the viewer changes the way it reads. The next byte gives the first red value directly. The beginning of the file told the viewer when to change rules.
+The raw version begins with `P6`. Width, height and maximum are still written in digits. The [raw PPM specification](https://netpbm.sourceforge.net/doc/ppm.html) places one whitespace character after the maximum. We use LF. Once the reader consumes that separator, every following byte within the raster belongs to a sample.
+
+### Finding the exact end of a binary raster
+
+Take a one-pixel image whose maximum is 255. The three bytes after the separator have decimal values 10, 32 and 35. In the header these byte values could mean LF, space and a comment marker. Here they mean red 10, green 32 and blue 35. A parser that continues skipping whitespace after consuming the separator silently loses two samples. Changing the buffer size cannot fix a parser that has failed to change state.
+
+Let $W$ and $H$ be the positive pixel width and height, and let $M$ be the positive maximum sample value, at most 65,535. Each pixel has three samples. A sample takes $t=1$ byte for $M<256$ and $t=2$ bytes otherwise, most significant byte first. The raster size $R$ in bytes follows by multiplying samples per row by rows and bytes per sample.
+
+$$
+R=3WHt
+$$
+
+At $M=256$, the value 256 is encoded by the bytes 1 and 0, in that order. One pixel now needs six bytes. A read that stops between the two bytes of a sample must preserve the first byte $h$. When the second byte $\ell$ arrives, compute $256h+\ell$ and check the result against the maximum. For instance 1 followed by 1 encodes 257 and violates the limit even though the length is correct.
+
+The size calculation itself has a precondition. A 65,536 by 65,536 image with one byte per sample needs 12,884,901,888 bytes, exactly 12 GiB. In unsigned 32-bit arithmetic the intermediate pixel count wraps to zero. Let $C$ be a positive representable byte budget for the raster. A safe order of evaluation checks
+
+$$
+W\le\lfloor C/(3t)\rfloor
+$$
+
+before computing the row size $S=3tW$ in bytes. Then check
+
+$$
+H\le\lfloor C/S\rfloor
+$$
+
+before forming the product $HS$. Both tests follow by dividing a product bound by a positive factor and rounding down. They ensure all intermediate sizes fit, provided the arithmetic type can also represent $3t$. A row-at-a-time decoder can reduce working memory to a row plus parser state if its consumer accepts rows incrementally. The consumer still needs a policy for rows already displayed when a later read fails.
+
+After exactly $R$ raster bytes the decoder has reached the end of one image. Raw PPM permits another image immediately afterward. A one-image importer can explicitly reject trailing data, while a sequence reader resumes header parsing. This boundary is determined by the header. EOF before it indicates a truncated raster if all reads succeeded.
 
 An editor trying to read this whole file as UTF-8 faces a difficulty. It can display the header perfectly. The [rules for UTF-8](https://www.rfc-editor.org/rfc/rfc3629.html#section-1) exclude the byte with value 255 from every valid sequence of text. An editor that checks the encoding strictly can stop there, even with the entire file sitting in its memory. A viewer that supports raw PPM can use that very byte to draw the brightest red in our picture.
 
@@ -374,9 +434,9 @@ Suppose we tell our viewer explicitly to read `pair.txt` as PPM. This viewer acc
 
 For a real **conversion**, let the viewer save a new copy in raw PPM. It has to write `P6` and use six bytes for the colors in place of the sixteen we counted. We could give both versions names ending in `.ppm`. A change in the name can leave the contents alone, and a change in the representation can leave the extension alone.
 
-## Diagnosing a file that an app cannot open
+## Locating the first violated condition
 
-Trace the last successful operation and inspect the next result.
+A reliable reader has three obligations. It must deliver a contiguous sequence of file bytes exactly once, preserve the parser state across each transfer and apply the format's completion rule before publishing the result. Only then can a later lookup use the parsed data. A trace that records offsets, counts and the active parsing state distinguishes failures that produce the same visible message.
 
 | Observation | What to check |
 | --- | --- |

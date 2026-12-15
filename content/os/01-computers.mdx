@@ -3,10 +3,12 @@ title: "Computers and Operating Systems"
 slug: computers-and-operating-systems
 lessonNumber: 1
 date: 2026-12-15
-summary: "The operating system manages devices, CPU time and memory. Keyboard focus determines which field receives input, and the editor uses its selection to decide what text to change."
+summary: "Trace a keystroke through CPU preemption, input dispatch and repainting. Derive the cost of an edit and the conditions for safely presenting a delayed frame."
 ---
 
-A **computer** executes instructions that read, process and store information. A **program** groups instructions for a task. The **operating system** (OS), such as Windows or macOS, manages the processor, memory and devices that programs share. It provides services that let programs receive keyboard input and display results.
+An editor displays `COT` with O selected. You type `A` and immediately copy the entire document. The clipboard contains `CAT` while the screen still shows `COT`. For a few milliseconds both observations can be correct. A different trace signals a bug. If the same window shows `CAT` and then reverts to `COT` without another edit, an older drawing may have replaced a newer one.
+
+To distinguish these cases we need to know which version each observer has seen. A **computer** executes instructions on data. A **program** supplies the instructions. The **operating system** (OS) allocates processor time and memory, manages devices and provides interfaces for receiving input and submitting output. The editor decides how each input changes the document and which version it can present.
 
 When you click in a document, that area gets **keyboard focus**, the designation that determines where ordinary typing goes. Try this with a **text editor** (a program for writing and changing text) on the left and a search box on the right. With a US English keyboard layout and Caps Lock off, click in the empty document and type `Shift+A`. Only the document receives `A`.
 
@@ -18,9 +20,9 @@ When you click in a document, that area gets **keyboard focus**, the designation
   caption={<><strong>Figure 1.1</strong> The document had keyboard focus when you typed A. The search field was visible and stayed empty.</>}
 />
 
-The operating system and desktop software direct the input to the focused area. The editor updates the text it holds in memory. Drawing software converts that text into a pattern of dots on the screen. You can change the destination, the text and its appearance separately.
+First isolate three operations in the empty document. A key event reaches a destination. A character handler commits an edit, meaning the next editor command can observe its effect. The display eventually presents pixels derived from that edit. Here **commit** refers only to the editor's in-memory state.
 
-## Key presses, document text and screen updates
+## Observable state and the order of events
 
 The **caret** is the blinking line that marks where new text will go. In a new document it appears at the beginning, even though the document contains zero characters.
 
@@ -30,13 +32,15 @@ Typing `Shift+A` changes three things.
 2. **The document changes.** The editor had an empty sequence of characters. Now it has one character, `A`, and the insertion position is just after it. A character here means a unit of written text, such as an English letter, a digit, or a space.
 3. **The picture changes.** A dark shape appears against the page. The caret now blinks a little farther to the right.
 
-These changes last for different lengths of time. Your hands can leave the keyboard while the letter stays on the page. When the caret blinks off, the document still contains the A. If another window covers the editor, you can bring the editor back and find the A where you left it.
+Use one clock in milliseconds. Let $t_k$ denote the instant the input system records the A press, $t_c$ the instant the editor commits the character and $t_p$ the first time the letter is visible. Assume the letter remains in the document and the window stays visible. Causality gives $t_k \le t_c \le t_p$. Shift release can occur before the editor gets CPU time or after the letter appears.
+
+Suppose the times are 0, 7 and 19 ms. Reading the document at 10 ms finds A. A photograph taken at 10 ms still shows a blank page. The first 7 ms include input delivery, waiting for the processor and application work. The following 12 ms include the delay to presentation. A timer around the edit handler alone measures only part of the first interval.
 
 The editor retains the character and its position in memory. It uses that information to redraw the text at a larger size or to copy a selection to the clipboard.
 
 For the rest of this lesson, assume a plain text editor on an ordinary desktop. Typing between two letters inserts text between them. The document is new, automatic saving is off, and no shortcut intercepts our keys. These details let us account for the single capital A in Figure 1.1.
 
-## The physical parts of the computer
+## Where the machine holds each part of the state
 
 The parts you can touch are the **hardware**. Two are easy to see in the first illustration. The keyboard detects actions at the desk. The screen produces a picture you can see. We call information coming into the computer **input** and information it presents to the outside world **output**. Here the keyboard is an input device and the screen is an output device.
 
@@ -60,7 +64,7 @@ A running computer also has **storage**, such as a solid-state drive, that can r
 
 The [opening chapter of *Operating Systems: Three Easy Pieces*](https://pages.cs.wisc.edu/~remzi/OSTEP/intro.pdf) starts with the same physical ingredients. Much of operating systems theory grows out of a practical observation about them. The computer has a limited supply of processor time and memory, and many programs can need both at once.
 
-## How programs interpret input and update their state
+## Program state and correct resumption
 
 A **program** is a set of instructions for a computer to follow. Collectively, programs and the information that supports them are called **software**. An **application**, or **app**, is a program you use to accomplish a task, such as editing a document or calculating a total.
 
@@ -104,7 +108,11 @@ Suppose the operating system gives the editor a turn immediately after instructi
 
 The processor and operating system cooperate to preserve the state needed to continue execution. In our model they save R = 15, S = 3 and next instruction = 4 in memory reserved for the calculator. Before the calculator resumes they restore those values. The editor has a separate saved state. Switching from one such execution state to another is a **context switch**. The calculator can keep its existing memory throughout the switch. Copying every character of the editor’s document on each turn would do nothing to solve the register problem. [The OSTEP chapter on CPU mechanisms](https://pages.cs.wisc.edu/~remzi/OSTEP/cpu-mechanisms.pdf) traces the division of work between hardware and the operating system on a real machine.
 
-## How selection determines insertion and replacement
+A useful correctness test is **observational equivalence**. Fix the inputs, exclude clocks and assume the editor cannot modify calculator memory. Running the four instructions uninterrupted and resuming after instruction 3 must give the same result. Restoring the wrong next instruction violates this test even if the registers holding the operands are perfect. Resuming at 3 repeats the addition and stores 18. Resuming at 5 skips the store and leaves 0. The next instruction address, held in the program counter in our model, is part of the computation.
+
+This argument depends on the absence of shared writes. Another thread might change the first operand in memory after instruction 1. Restoring R accurately preserves the earlier read. A computation requiring both operands from the same instant must also coordinate the reads with the writer.
+
+## Selection as a transformation of a text buffer
 
 A **selection** is the range of text an edit will act on. Select the `O` in `COT` and type `A`. The editor replaces that one character and produces `CAT`.
 
@@ -169,7 +177,25 @@ How could the processor do that with memory? Give this editor a row of five stor
 
 Moving a longer ending requires the same care. Insert A before the O of `COT`. Moving O to slot 2 first would overwrite T. The editor can instead start at the right, moving T to 3 and then O to 2 before filling slot 1. In a long document, this simple arrangement can require moving a million letters to insert one near the beginning. An editor that reserves unused slots near the caret can often insert the next letter there without moving the entire ending. Both designs still have to honor the same selection and length rules.
 
-## How the operating system shares resources among programs
+### Counting memory traffic over a sequence of edits
+
+Assume a contiguous buffer with spare capacity, one byte per letter, and a suffix of $s$ letters after the caret. Insert $r$ letters one at a time, always at the new caret. Each insertion shifts the same $s$ letters by one. Counting destination bytes written, including new letters but excluding metadata, gives
+
+$$
+W_{\rm flat}=r(s+1).
+$$
+
+Instead reserve a **gap** of at least $r$ free slots. Moving the gap to the caret copies the $d$ letters between its old and new positions exactly once. Each subsequent insertion consumes one slot. The destination count becomes
+
+$$
+W_{\rm gap}=d+r.
+$$
+
+With $s=d=10^6$ and $r=100$, the counts are 100,000,100 and 1,000,100 bytes. Batching the same input as a single paste also costs $s+r$ in the contiguous buffer. Thus input granularity matters. A gap favors nearby edits. Alternating between the ends moves nearly the entire document each time. These counts measure logical stores. Caches, vectorized copies and allocation can change elapsed time.
+
+After the editor copies T to slot 3 and O to slot 2, the four slots contain `COOT`. A reader using the old length of three would see `COO`, a word that belongs to neither version. We will give one user interface thread exclusive access during an edit and prohibit callbacks that reenter the editor halfway through it. Background readers get an immutable snapshot, a version whose bytes and length stay fixed for the duration of their work.
+
+## Input routing and processor scheduling
 
 The operating system manages **resources** such as devices, processor time and memory. The way it shares each resource depends on what programs need to do with it.
 
@@ -205,7 +231,7 @@ Other resources need different rules. Two windows can each occupy a separate par
 
 Keyboard focus and CPU scheduling answer different questions. Focus determines who receives ordinary typing. **Scheduling** is how the operating system decides which ready work runs on a processor and when. The music player can run without receiving any of your keystrokes.
 
-## How key events produce text and pixels
+## From queued input to a consistent frame
 
 In Figure 1.1, two key presses and two releases produce one character. To explain this count, start with the empty document in focus and the caret at the beginning.
 
@@ -263,6 +289,8 @@ The editor now has the incoming text `A`. It consults the current document and t
 
 There is now enough information to handle a second letter. If a lowercase `t` comes next, the editor can insert it after the A and produce `At`. It can do this even if the screen has yet to show the first edit. The next operation uses the editor’s current text and position.
 
+Changing the order changes the result. Begin with O selected in `COT`. Inserting A and then moving the caret to the end gives `CAT`. Moving to the end first, clearing the selection, and then inserting A gives `COTA`. These operations **do not commute**. The editor commits one operation before the next reads the selection. This serial order defines the result that a parallel implementation must reproduce.
+
 ### From the document to a picture
 
 To display the edit, the editor needs a position on the page and a design for the letter. A **font** supplies designs for letters and other marks. The particular shape used to draw a character is called a **glyph**. Our A has two sloping strokes and a crossbar. A different font might give the strokes small feet or make one stroke heavier than the other.
@@ -303,7 +331,7 @@ Here $m=\max(3,4)-1=3$ and $A=3\cdot8\cdot16=384$. Swapping the lengths leaves t
 
 Windows keeps an **update region** for a window, the area that still needs repainting. [InvalidateRect](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-invalidaterect) adds a rectangle to it. If several edits affect overlapping areas before the window handles a paint request (`WM_PAINT`), the system can accumulate the areas. The editor then draws the current document in that region. With variable letter widths or a word that wraps to a new line, the affected area may extend much farther than the characters typed.
 
-## How focus and zoom affect the result
+## Focus and zoom as independent changes of state
 
 Start again with both fields empty. Keep the same keyboard, layout, programs, and window positions. This time click inside Search on the right before typing the capital A. Compare the result with Figure 1.1.
 
@@ -333,11 +361,19 @@ We can separate the picture from the text in the other direction, too. Keep the 
 
 At the larger size, the drawing software has to cover more pixels. The editor can obtain the new picture from the same character and the new scale. If you copy the text and paste it into a plain text field, you get one A at the destination’s usual size. This is one practical advantage of keeping the text available independently of the picture.
 
-## Which part of the system determines each result?
+## Ordering the results of concurrent drawing jobs
 
-In Figure 1.1 the operating system manages access to the keyboard, processor and memory. Desktop software and the application track focus. The keyboard layout and modifier state determine the character. The editor updates its working copy and requests a redraw.
+Let the editor issue a strictly increasing integer $g$ for every change affecting the picture, including zoom. Each drawing job receives a snapshot and this number. Assume full, independently usable frames, a single presentation queue that preserves order and a single thread that decides which completed jobs to submit. Let $p$ be the last submitted number and $G$ the newest issued number. A simple acceptance rule is
 
-Each part of that account explains a different observation. Focus explains the empty search box. The editor’s selection explains why an A can replace the middle of `COT`. The distinction between a character and a glyph explains how the A can grow while the document stays one letter long.
+$$
+p < g \le G.
+$$
+
+The thread tests the condition and updates $p$ to $g$ on successful submission before handling another completion. Initially take $p=0$ for the displayed `COT`. Job 1 draws `CAT` at the old scale. Job 2 draws it enlarged. If job 2 finishes first, the thread advances to 2. Job 1 fails the test. Inductively every accepted job increases the submitted number, so no subsequent frame can take us back to an older state. Two workers allowed to test against 0 independently could both pass and submit in reverse order.
+
+This is a **safety** property. It forbids regressions. **Liveness** asks whether an update eventually appears. Requiring $g=G$ also prevents regressions, but imagine new snapshots every 10 ms and a pool that completes each frame exactly 15 ms after issue. Every result is already obsolete on arrival. The stricter rule displays nothing new while typing continues. The first rule allows progress with some lag.
+
+Partial frames change the proof. If job 1 changes the left side and job 2 draws only the changed right side relative to job 1, dropping job 1 loses the left change. Track the frame each patch assumes as its base. Apply it only to that base, or redraw every affected region since the actual displayed version using the newest snapshot. This is why accumulating invalid rectangles can preserve correctness even when several changes share one repaint.
 
 Displaying a character and saving a file are separate operations. In our new document the editor can display and copy `A` before you have even chosen a file name.
 

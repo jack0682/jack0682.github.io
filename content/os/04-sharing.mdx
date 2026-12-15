@@ -6,11 +6,11 @@ date: 2026-12-15
 summary: "The scheduler chooses which task runs next on a CPU core. Calculate how the order affects audio playback and screen updates, and how much memory a playback buffer needs."
 ---
 
-An operating system shares a CPU core among programs by dividing its **time**. Its **scheduler** chooses which ready task runs next. The programs can also use separate regions of memory at the same time. This division of **space** lets a suspended task keep its data until it runs again.
+The audio device consumes 48 stereo frames every millisecond. At the instant the editor starts drawing a line, 288 frames remain. The player can generate another 480 frames in two milliseconds of CPU time. If the editor holds the core for seven milliseconds, the first frame of the new batch arrives three milliseconds late. At the end of those nine milliseconds a monitor shows a healthy 480 frames in the queue. The listener has already heard an interruption.
 
-Suppose a music player has 6 milliseconds of audio ready. Preparing the next batch takes 2 milliseconds on the core. Drawing a line of text takes 7. If the editor finishes drawing before the player starts, the next batch arrives 3 milliseconds late. Running the player first prevents the gap. We can predict both outcomes by tracking when the CPU runs each task and how much audio remains in memory.
+To explain this trace we need the **scheduler**, the part of the OS that selects a runnable thread, and a record of which frames the device could actually read at each instant. We will derive a deadline from queue occupancy, calculate how competing jobs change the completion time and determine when the player can reuse a physical slot. A single rule connects all three calculations. Count a frame as supplied only when the consumer can safely read it.
 
-## Why audio and text need CPU time at different moments
+## CPU demand and device consumption
 
 Open `note.txt`, which contains `spring`, and start a song. With automatic saving off, type a space and `rain` at the end of the line.
 
@@ -26,7 +26,7 @@ Once the editor draws `spring rain`, the display system can show that image repe
 
 The audio device plays successive parts of the recording at a fixed rate. Every millisecond of playback consumes a millisecond of prepared audio. If the supply runs out, the device cannot play the next part on time.
 
-For this calculation, one CPU core executes one task at a time. The audio device can continue playing prepared data while the core executes editor instructions.
+We assign both programs to one logical CPU. It runs at most one of their instruction streams at any instant. The device has its own playback clock. While the CPU draws a character, playback progresses even if the player executes zero instructions. Consequently every interval spent waiting for input, waiting for the core or computing an unpublished batch consumes part of the queue.
 
 ## How input makes a task ready to run
 
@@ -48,7 +48,7 @@ Suppose the processor was already preparing more audio when the keyboard input r
 2. Once the input is available, that work is **ready**. All the information needed to begin is present. The core might still be working on audio.
 3. When the core begins following the editor’s instructions, the work is **running**. The editor can now use the caret position and the incoming character to change the line.
 
-A waiting task becomes ready when the event it needs occurs. It can then spend time waiting for the CPU. This second delay depends on the scheduler and on other ready tasks. If the scheduler interrupts a running task that can still continue, the task goes back to ready.
+A scheduler can allocate CPU time to a **ready** task. A **waiting** task still lacks some event that would let it continue. This distinction changes the diagnosis of a late refill. Log three instants in order, when the device requested service, when the player became ready, and when it first ran. The first interval includes notification delay. The second measures initial scheduling delay. Further delays can occur if the scheduler later suspends the running player and returns it to the ready state.
 
 Sharing a core by alternating among ready tasks is called **time sharing**. Keyboard focus determines which window receives the letter. The scheduler can still run the audio task first. The [chapter on processes in the OSTEP textbook](https://pages.cs.wisc.edu/~remzi/OSTEP/cpu-intro.pdf) describes the transitions among waiting, ready and running.
 
@@ -73,7 +73,7 @@ One way to close that gap is to register the reader and mark it as waiting *befo
 
 After a wakeup the reader must check the count again. With two readers another could already have taken A. Conversely, A and B could both arrive before a single reader runs. The input records tell the reader what happened. Counting wakeups would give the wrong answer. The kernel is the part of the operating system that manages resources such as CPU time on behalf of programs. The Linux kernel's [wait queue operations](https://docs.kernel.org/driver-api/basics.html#wait-queues-and-wake-events) implement this repeated condition check in `wait_event`. An editor may reach such a wait indirectly through a library and an operating system call.
 
-## Measuring the playback time left in a buffer
+## Converting occupied frames into a time budget
 
 Playback time depends on how many audio samples are ready and how fast the device consumes them. A **sample** is a number representing the signal level at a particular instant. Digital recordings use a sequence of samples taken at regular intervals.
 
@@ -103,17 +103,17 @@ Suppose the buffer has room for 20 ms of music. Its **capacity** is `20 × 48 = 
 | Ready to play | 288 | 6 ms |
 | Room left | 672 | 14 ms |
 
-The last row tells the player how much it can add safely. The middle row tells us how long the device can keep playing without a refill. Setting aside twice as much empty space would change the last row and leave the middle one untouched.
+The two limits constrain opposite ends of the schedule. A writer that publishes too early can overwrite unread data. A writer that finishes too late leaves the device with an empty queue. Doubling capacity increases the number of frames the player can append immediately. It adds zero time to the current deadline until the player actually publishes more frames.
 
 The [Windows audio playback example](https://learn.microsoft.com/en-us/windows/win32/coreaudio/rendering-a-stream) shows how a program can find the amount already waiting, calculate how much space is free, and add a completed group of frames. Real audio may travel through several buffers before reaching the headphones. For the next calculation, put all the prepared sound in our one queue and let the device take it directly from there.
 
-## How scheduling order affects playback
+## Reconstructing an underrun from completion times
 
 Start the clock with 6 ms of sound in the queue. Two jobs are ready to run. The first is to prepare another 10 ms of music. The second is to draw the updated line in the editor. Here a **job** means one specific piece of work with a point at which it is finished.
 
 The editor has already accepted the space and the four letters of `rain`. Its working text reads `spring rain`, and the last picture on the screen still reads `spring`. The drawing job will prepare a new picture. Using one redraw lets us study a short interval without assuming that a person can type a word in a few milliseconds.
 
-Choose 2 ms of processor time for the audio job and 7 ms for the drawing job. The recording data needed for the next 10 ms of music is already in memory. The device can use the new group of frames as soon as the entire group is ready. Switching jobs takes zero time in this first calculation. These numbers describe an invented computer so that we can change one condition at a time.
+Assign 2 ms of CPU service to audio and 7 ms to drawing. Input data is resident in memory. **Publication** means making a complete batch available to the device in one step. Before publication none of its 480 frames count. We initially ignore switch costs and approximate consumption by a continuous rate between events. All the event times below correspond to whole frame counts. These are model parameters for comparing schedules.
 
 ### Audio gets the first turn
 
@@ -144,6 +144,22 @@ Give the editor the core from 0 to 7 ms. At time 6 ms the device has used the la
 For `9 − 6 = 3` ms the device needs frames that the player has yet to supply. This condition is called an **underrun**. Suppose our device outputs silence during a shortage and then resumes with the next frame in the song. The listener may hear a small click or break. The exact effect depends on the sound at that instant and how the system handles a shortage.
 
 The second schedule leaves 10 ms in the queue because the device played only 6 ms of music during the 9 ms interval. In the first schedule it played all 9 ms and had 7 ms left. To detect an underrun, check whether the queue ran out **during** playback.
+
+### A balance equation that retains the missing sound
+
+Let $Q$ be the playable frames immediately after one publication or at startup. Let $\Delta$ be the time in ms until the next publication, $r$ the consumption rate in frames/ms, and $L$ the number of frames added then. Define $U$ as the number of frames demanded but unavailable in this interval and $Q'$ as the occupancy just after the addition. Assume the device substitutes silence during a shortage and resumes from the first newly supplied frame. No queued audio is discarded.
+
+$$
+U=\max(0,r\Delta-Q)
+$$
+
+$$
+Q'=Q+L-r\Delta+U
+$$
+
+Only $r\Delta-U$ actual music frames leave the queue. This is why the shortage enters with a plus sign. With drawing first, demand is 432 and supply before publication is 288. The shortage is 144 frames, so the final count is $288+480-432+144=480$. With audio first the intervening demand is 96, giving 672 at publication and 336 seven milliseconds later. The larger final count in the failed schedule measures precisely the music that never played during the gap, **relative to the successful schedule**.
+
+A publication fits if the resulting occupancy is at most the capacity. Apply both tests at every publication. Zero shortage in each interval and sufficient space at each addition suffice because the count only decreases between additions. If a full queue forces a writer to wait, use its actual later publication time in the next calculation.
 
 ## CPU time, elapsed time and display latency
 
@@ -190,7 +206,7 @@ Before switching away from the editor, the system saves its next instruction add
 
 Switching tasks and delivering the completed batch also take time. If these steps add 0.5 ms before delivery, the latest safe time to begin the switch is `6 − 2 − 0.5 = 3.5` ms. Starting at 3 ms delivers the frames at 5.5 ms. Starting at 4 ms misses the deadline by 0.5 ms. Week 6 examines the processor state saved during a switch.
 
-This calculation tells us which orders can work under our assumptions. A real scheduler may have little information about the number of frames waiting to play or the cost of the next calculation. Audio software can arrange to request more work while frames are still available. The operating system can give that work priority over other ready work. A high priority helps only after the job is ready. A request that first becomes ready at 5 ms would leave just 1 ms for 2 ms of work, even on an idle core. We will study how schedulers choose among ready jobs in weeks 7 and 8.
+Readiness sets a hard limit on what a priority change can achieve. A request first made runnable at 5 ms already needs 2 ms of work with only 1 ms left. Even an idle core misses the deadline. To distinguish this failure from competition after readiness, we need a policy with explicit rules for interruptions.
 
 ### A scheduling policy that reproduces the timeline
 
@@ -227,7 +243,7 @@ $$
 
 Here $288/48-3-2=1$ ms. Any number of interruptions totaling exactly 1 ms fits. The 1.5 ms interruption exceeds the limit by 0.5 ms. Keeping that schedule would require at least $48\times6.5=312$ initial frames. If readiness slips to 5 ms with the original queue, the bound becomes $-1$ ms. No nonnegative wait can satisfy it. Changing priority alone cannot recover that millisecond.
 
-## Average CPU demand and individual deadlines
+## Bounding the response time of repeated jobs
 
 The player will have to refill the queue again and again. Over a full second of playback, 100 groups of 10 ms supply exactly one second of new music. At 2 ms of CPU time per group, the player needs `100 × 2 = 200` ms of the core’s time to replace everything the device plays in that second.
 
@@ -239,9 +255,31 @@ Now change just the cost of preparing a group. Suppose each 10 ms group takes 12
 
 The two failures call for different remedies. The original player could keep up if it got its turns in time. The slower player needs a way to do less work per group or do it faster. Rearranging turns on the same core cannot supply the missing 200 ms every second.
 
+### Interference that creates further interference
+
+Take a fresh trace. Audio becomes ready at time zero, needs $C=2$ ms on the core and must publish by $D=6$ ms. One higher-priority thread releases a job at zero and then every $T=3$ ms. Each job needs $H=1.25$ ms. An already running, nonpreemptible operation holds the core for a residual $B$ ms from zero. Both threads must wait for it. After that the higher priority always wins. There is no earlier queued work, blocking, suspension or overhead beyond $B$. The next audio request arrives at 10 ms.
+
+A candidate response time $w$ covers all high-priority arrivals strictly before $w$. Their count is $\lceil w/T\rceil$, where the ceiling rounds up. A release exactly at completion cannot delay the completed job. The response time must cover initial blocking, the player's own work and all those jobs. Start with $w_0=B+C$. For iteration number $j$ compute
+
+$$
+w_{j+1}=B+C+H\lceil w_j/T\rceil.
+$$
+
+Each term on the right is measured in ms. An added job can lengthen the interval enough to admit one more arrival. The right side never decreases as the candidate grows. Starting from the unavoidable work therefore gives a nondecreasing sequence bounded above by any feasible completion time. At the first fixed point the core has had exactly enough time for every job that had to finish first and the audio job itself. This is the earliest completion under the stated schedule. If an iterate exceeds $D$, even that lower bound misses.
+
+| Residual blocking (ms) | Successive estimates (ms) | Deadline margin (ms) |
+| ---: | --- | ---: |
+| 0 | 2 → 3.25 → 4.5 → 4.5 | 1.5 |
+| 1.5 | 3.5 → 6 → 6 | 0 |
+| 1.6 | 3.6 → 6.1 → 7.35 → 7.35 | −1.35 |
+
+In the middle row, the jobs released at 0 and 3 finish before the player does. At 6 the player publishes exactly as another job arrives. In the last row the extra 0.1 ms lets that third release preempt audio, costing another 1.25 ms. Long-run CPU demand from the two periodic streams is just $2/10+1.25/3\approx0.617$ of a core. A single nonpreemptible interval still breaks playback.
+
+At 48 frames/ms the last row requires at least $\lceil48\times7.35\rceil=353$ ready frames under the continuous-rate approximation. The ceiling reserves a whole frame. The original 288 fall short by 65. Shortening the blocking interval to 1.5 ms or less avoids adding that buffering delay, though equality leaves no margin for unmodeled costs. This analysis concerns one release pattern. A guarantee for a real device also needs bounds on wakeup delay, release jitter, execution costs and clock drift.
+
 Keeping a longer queue also affects a listener who wants to change the sound. Imagine a piano app that can only append new sound behind the frames already waiting. If 14 ms of silence are queued when you play a note, even a note prepared instantly has to wait behind those 14 ms. With just 4 ms queued it could start 10 ms sooner. The shorter queue leaves less room for a late turn. Android’s [guide to low-latency audio](https://developer.android.com/games/sdk/oboe/low-latency-audio) explains why an app tuning its buffer for a quick response also has to check for underruns.
 
-## How programs keep their data between CPU allocations
+## Memory that must survive a context switch
 
 A context switch changes which task uses the core's registers. The editor's text and the player's audio frames occupy different memory regions, so both can stay in place across a switch.
 
@@ -296,6 +334,8 @@ Use two totals that start at zero. Let `P` count complete frames published and `
 
 In the last row both positions are exactly where they were two rows earlier. Only the totals distinguish the two states. Another design keeps just the two positions and leaves one slot unused. A four-place array then holds three frames. A write that would advance the write position onto the read position must wait.
 
+The safety condition is $0\le P-R\le N$, where $N$ is the number of slots and the totals count whole frames without wrapping. Start with both totals zero. A consumer may advance by at most the current difference, preserving the lower bound. A producer may increase the difference by at most the unused capacity, preserving the upper bound. Induction over serialized updates proves both limits at every step. With concurrent threads we still need a way to ensure a count becomes visible only after the associated memory operations.
+
 Return to 960 places and take `P = 900`, `R = 612`. The 288 unread frames occupy places 613 through 900. There is room for `960 − 288 = 672`. A 480-frame batch fits, but only 60 places remain at the end of the array. Copy 60 frames to places 901–960 and 420 to places 1–420. With no intervening reads, publishing `P = 1380` leaves 768 available and the next write at place 421.
 
 There are two separate limits on a batch of $L$ whole frames. Subtract the unread count from capacity $N$ to get the total free space $F$. In the version that uses every slot, accept a batch only if its length satisfies both bounds below.
@@ -334,6 +374,6 @@ Suppose the viewer first prepares a smaller preview, 750 pixels wide and 500 hig
 
 The viewer now has two different needs. It needs time on the core to work out pixel values and space to keep the results. If the viewer takes an uninterrupted turn of 7 ms just as the audio queue falls to 6 ms, the player will miss its deadline on our single core. If instead it finishes drawing and waits for you to zoom in, it can keep a 24,000,000-byte grid in memory through many audio refills without using any more CPU time for that drawing.
 
-For each task, estimate how much CPU time it needs, when the result is due, and how many bytes must remain available between runs. In our example, a player using only one fifth of the core can still miss a 6 ms deadline. A 3,840-byte ring buffer can supply a four-minute song if the player keeps refilling it in time.
+The nine-millisecond trace at the beginning now has a precise diagnosis. The player had enough average CPU capacity and 672 empty slots. Its first publication still occurred after the device had already demanded 144 unavailable frames. A scheduling analysis must bound the time to publication. A storage analysis must bound unread occupancy and order the writes before publication. Either analysis in isolation can approve a design that loses audio.
 
-What prevents the player from writing an audio frame over the editor's text? **Lesson 5** explains how the operating system protects private memory and allows both programs to read a selected file, `playlist.txt`.
+The ring calculation assumes the editor cannot modify the player's counters. [Lesson 5](/os/working-in-isolation/) explains how the kernel enforces that assumption even when both programs can read the same file.

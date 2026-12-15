@@ -6,9 +6,9 @@ date: 2026-12-15
 summary: "A bit has two possible values. Learn how a circuit reads and stores a bit, why eight bits allow 256 patterns and how an editor or Linux assigns meaning to each position."
 ---
 
-A **bit**, short for *binary digit*, is a single digit with two possible values, `0` and `1`. An editor can use one bit to record whether a document has unsaved changes. If it tracks two documents independently, it needs two bits. The four possible pairs are `00`, `01`, `10` and `11`.
+The editor saves `CAT` while you type S. The tab's dot disappears. Can you safely close `CATS`? The answer depends on how the editor obtained the single **bit** behind the dot. One late save callback can clear it, two separate reads can invent a state, and a circuit can sample a signal too early. Each failure calls for different evidence.
 
-To store a bit, a device needs two **physical states** that a reader can distinguish. A circuit might hold a voltage in a low range for `0` and a high range for `1`. The rule that associates physical states with values is a **representation**. For a visible example, the figure uses a lamp that can be off or on.
+A bit, short for *binary digit*, has two values, `0` and `1`. A **representation** assigns physical states to those values. In Figure 8.1 the reader distinguishes two states of a lamp. In a chip it must distinguish voltage ranges at a specified time.
 
 <Figure
   src="/images/os/bits/lamp-states.webp"
@@ -18,7 +18,7 @@ To store a bit, a device needs two **physical states** that a reader can disting
   caption={<><strong>Figure 8.1</strong> The lamp represents <code>0</code> when off and <code>1</code> when on.</>}
 />
 
-A second rule tells the software how to interpret the value. In the editor, `1` might mean “unsaved changes.” In a file's permissions, `1` in a particular position might mean “owner may read.”
+A second rule assigns meaning to a decoded bit. The editor can use `1` for “unsaved changes” and Linux can use it in a particular position for “owner may read.” To trust either answer we need to know what was measured, when it was measured and which question it answers.
 
 Remove the space from `spring rain` in [Lesson 7](/os/a-document-from-key-to-disk/) to get `springrain`. If both versions are already available, one bit can select between them. Storing the text itself in UTF-8 takes 11 bytes for the first version and 10 for the second.
 
@@ -32,13 +32,31 @@ Type A. The working copy now contains `CAT` while the file still contains `COT`.
 
 Append S. The text becomes `CATS` and the flag stays at `1`. Since both `CAT` and `CATS` produce the same value, recovering the text requires the working copy. The flag alone answers only the question it was defined to answer.
 
-When should the dot disappear if the editor lets you keep typing during a save? Suppose the editor took a copy of `CAT` for saving just before you appended S. The save succeeds. The file now contains `CAT` and the working copy contains `CATS`.
+Give each state in the editing history a distinct identifier. Let $v$ identify the working state and $u$ the last successfully saved state. Undo may return to an earlier identifier. Assume no outside writer changes the file. Run one save at a time and serialize edits and completion handlers. The editor must maintain this **invariant** after each event
 
-The editor can compare the version it copied for saving with the version currently open. They differ, so the flag stays at `1`. Save `CATS` with no further edits and the versions match. The editor can now clear the flag to `0` and remove the dot.
+$$
+d=1 \iff v\ne u
+$$
+
+Here $d$ is the flag. Equal text reached by separate edits may still have different identifiers. This policy can prompt an extra save. A policy based on byte equality would need a way to compare content.
+
+Start at `COT`, version 17. Save `CAT` at 18 and type S to reach 19. Completion sets $u=18$ while $v=19$, so the dot stays. A handler that unconditionally clears it violates the invariant even if every circuit works perfectly. Saving 19 with no further edits finally makes both identifiers equal.
+
+### Deciding when to close the document
+
+Start again at saved version 17. Begin saving 18, then undo the edit while the write is in progress. Now $v=u=17$ and $d=0$. The pending save can still replace the file with version 18. Suppose the rename succeeds but the directory sync fails. The path now leads to 18, while the last confirmed save is still 17. The failed sync also leaves recovery after a crash uncertain.
+
+Let $p$ be one while a save is pending and $q$ be one when a failed operation leaves the saved version unconfirmed. Use zero otherwise. Under our single-writer assumption, a conservative rule permits closing without a prompt only when
+
+$$
+d=0 \quad\land\quad p=0 \quad\land\quad q=0.
+$$
+
+The symbol $\land$ requires all three conditions to hold together. Wait for a pending save to finish. If its outcome is uncertain, keep the working copy, report the error and offer to save it again. Clear $q$ only after confirming the saved state. In this example, successfully saving 17 again restores agreement between the working copy and the file.
 
 ## Copying a value and keeping its length
 
-When a program reads a file, it needs both the data and the number of bytes received. Suppose it asks Linux to read one byte from the start of a regular file. If the file contains a single byte of eight zeros, `read` can return a count of `1` and put `00000000` in the program's buffer. For an empty file, the count is `0`. The program received no byte.
+The editor needs to distinguish a zero value from a missing observation. Ask Linux to [read one byte](https://man7.org/linux/man-pages/man2/read.2.html) at the start of a regular file. A byte of eight zeros gives a count of `1` on success and places `00000000` in the buffer. An empty file gives a count of `0` at end of file.
 
 Suppose the first byte of the buffer already contains `00000000`. Reading the first file overwrites that byte with the same value. Reading the empty file leaves the buffer untouched. The two buffers now look identical. This is why the program checks the return value first and uses only as many bytes from the buffer as the call supplied.
 
@@ -52,7 +70,7 @@ A **copy** preserves the value in each position even when the physical represent
   caption={<><strong>Figure 8.2</strong> An empty square records <code>0</code> and a filled square records <code>1</code>. Both copies have length one bit.</>}
 />
 
-A copy also records the value at a particular time. If the editor copies a flag while it is `1` and then saves the document, the original flag can change to `0` while the copy still contains `1`.
+Now suppose the editor copied $d=1$ at version 18. A save can change the live flag to zero while the copy remains one. Even a perfect copy needs a length and a time of observation. We will first ask what makes a single observation physically dependable.
 
 ## How a reader distinguishes two signal ranges
 
@@ -62,9 +80,9 @@ For example, suppose a light meter reports values from 0 to 10 for a lamp that i
 
 Set the threshold at 45. Read anything below 45 as `0` and anything at or above 45 as `1`. A change from 86 to 92 leaves the bit at `1`.
 
-At the highest expected off reading, 10, it takes an increase of 35 to cause an error. With a threshold of 11, an increase of just 1 would cause the same error. The distance to the threshold determines how much variation the reader can tolerate.
+Why choose 45? For a threshold $t$ between 10 and 80, the distances from the two nearest endpoints are $t-10$ and $80-t$ in meter units. Their sum is 70, so the smaller can be at most 35. Equalizing them attains that upper bound. With a strict disturbance bound below 35 in either direction the decision is safe. At exactly 35 an off reading of 10 can become 45 and be classified as on.
 
-If ambient light makes 85 possible in both states, the measurement alone cannot tell them apart. The designer could shield the sensor from outside light to separate the ranges again.
+This is a worst-case design. If ambient light makes 85 possible in both states, every rule based on this measurement alone gives the wrong answer in at least one possible case. Shielding the sensor can separate the ranges again.
 
 ## Reading a bit from a wire
 
@@ -84,7 +102,7 @@ A signal arriving at 3.8 V qualifies as high. On another occasion it might arriv
 
 At 2.2 V the table gives us no such assurance. A particular chip may respond one way at that voltage. Another may respond differently. The table tells the designer which ranges are dependable. It leaves the exact dividing point inside a particular chip unspecified. In our light meter example we chose that point ourselves.
 
-The middle of the table has no third digit assigned to it. A signal changing from low to high will pass through intermediate voltages. Part of making this circuit work is arranging for the reader to take the value when the signal has settled into the appropriate range. The numbers here belong to this component under the stated conditions. Chips designed for other supply voltages can use quite different ranges.
+A wire changing from low to high passes through the middle range. Two separate checks follow. Can the sender keep a settled signal inside the required range despite noise? Does the receiver sample it while it is settled?
 
 ### How much voltage can the connection lose?
 
@@ -101,7 +119,7 @@ The same table gives a minimum high of 4.4 V at the much lighter load of 20 micr
 
 ## Keeping the value after the signal changes
 
-To retain an input value after the wire changes, a circuit needs memory. The circuit must specify when to sample the input and how long to hold the result.
+A high voltage now tells us little about the wire one clock cycle ago. To retain that earlier observation, the circuit must define a sampling event and preserve the result after the sender moves on.
 
 One such circuit is called a **flip-flop**. The chip we just looked at contains two of them. Follow one and leave its two special controls for forcing a value inactive. We will use three connections. The data input carries the bit to be remembered. A second input, called the clock, tells the circuit when to take a copy. The output lets another circuit read the remembered value.
 
@@ -152,9 +170,11 @@ $$
 
 For the path above, $D_{\max}=72$, $s=25$, $T=100$ and $h=0$. Suppose separately that a minimum delay of $D_{\min}=5$ has been established for the whole path. This last number is illustrative. The allowed interval is $-3\le\delta\le5$. A 6 ns late edge gives the new data more time to settle for the next cycle, yet the earliest change at 5 ns can already disturb the current sample. A maximum delay specification by itself cannot certify the upper end of this interval.
 
+We can also design for uncertain clock arrival. Suppose each receiving edge can move independently anywhere from 4 ns early to 4 ns late relative to an ideal launch clock. Setup must tolerate the earliest next edge, so the period must reach $72+25+4=101$ ns. Hold must tolerate the latest current edge, which needs a minimum delay of 4 ns. Our assumed 5 ns suffices. If the uncertainty grows to 6 ns each way, no increase in period alone repairs hold.
+
 ## Why two independent bits give four patterns
 
-Write bit A first and bit B second. If A is `0`, B can be `0` or `1`, giving `00` and `01`. If A is `1`, the same choices for B give `10` and `11`.
+With sampling settled, give each document one reliable bit. Write A first and B second. If A is `0`, B can be `0` or `1`, giving `00` and `01`. If A is `1`, the same choices for B give `10` and `11`.
 
 There are two choices for B for each of the two choices for A. Multiplying gives 2 × 2 = 4 patterns. The figure shows each bit as a separately controlled lamp.
 
@@ -172,7 +192,7 @@ The **width** of a pattern is its number of positions. The width of `00` is two 
 
 ## What counting the ones loses
 
-Counting the ones reduces four possible patterns to three possible results. Only `00` gives zero and only `11` gives two. Both `01` and `10` give one. Once the program stores only the count, it cannot recover which position held that one.
+Suppose we compress the pair to the number of lit lamps. The count gives zero for `00`, two for `11` and one for both `01` and `10`. This collision is enough to disprove the existence of a decoder that always recovers the original pair.
 
 <Figure
   src="/images/os/bits/count-loses-position.webp"
@@ -188,7 +208,7 @@ An editor can use the count to display “one unsaved document.” To name that 
 
 Assign the first flag to the note, A, and the second to the playlist, B, from [Lesson 5](/os/working-in-isolation/). Each flag is `1` when its document has unsaved changes.
 
-For this example the editor starts with both files freshly opened. We will finish each action before starting the next, and each save will succeed. Each step below gives the flags after the action is complete. Figure 8.5 shows step 3. Follow just the first position all the way through, then come back and follow the second.
+First build a reference execution. Each action finishes before the next begins and all saves succeed. After each step check the invariant separately for A and B. Figure 8.5 shows step 3.
 
 <Figure
   src="/images/os/bits/two-drafts.webp"
@@ -214,7 +234,7 @@ An editor may keep a whole history of changes to make Undo possible. It might wo
 
 ## Reading a consistent snapshot of two flags
 
-A **snapshot** gives the values of several variables as they stood together at one instant. Reading two flags separately can produce a pair that never existed if another part of the program updates them between reads.
+Now let a background task inspect the flags while the editor runs. Assume each individual access is atomic and all accesses occur in one order consistent with each task's instructions. Require the returned pair to equal the state at some instant between invocation and return. This is the **linearizability** requirement for this snapshot. A single execution can refute it.
 
 Suppose a background task checks whether any documents need saving. It starts just after the edit to A and reads B first. The table always lists the actual pair in A, B order.
 
@@ -229,7 +249,7 @@ Combining the two readings gives `00`. The actual sequence was `10`, `11`, `01`.
 
 One solution uses a **lock** shared by every task that reads or changes these flags. The reader acquires the lock, copies both values and releases it. Writers must acquire the same lock before updating either flag, so updates wait until the reader finishes the copy.
 
-Reliable hardware can read each bit correctly. Software still needs a rule for coordinating the reads and writes that together define a snapshot.
+Inside the critical section we can choose the instant just after copying A. B cannot change before we copy it. This establishes the required instant. Once the lock is released a new edit can invalidate the decision to close, so closing must share the protection or revalidate the state under the lock.
 
 ### Two writers can lose an edit to a different bit
 
@@ -261,7 +281,7 @@ The [Linux kernel's atomic bit operations](https://docs.kernel.org/core-api/wrap
 
 ## Why each additional bit doubles the pattern count
 
-An additional position is **independent** if it can hold either value after every possible pattern of the earlier positions. Append one independent bit to `10` and the result can be `100` or `101`.
+So far `10` and `01` must remain distinguishable because saving A has different effects on them. How many patterns does the editor need as tabs accumulate? Call a new position **independent** if either value is available after every legal prefix. Append such a bit to `10` and we get `100` or `101`.
 
 The same argument applies to each of `00`, `01` and `11`. Each of the four original patterns produces two distinct three-bit patterns, giving 4 × 2 = 8.
 
@@ -281,9 +301,9 @@ Claude Shannon used this counting argument for electrical switches called relays
 
 ## Choosing enough bits for a document's status
 
-To encode a set of states, choose the smallest width whose pattern count covers all the states. For example, an editor needs three states to distinguish a saved document, a modified document and a save in progress. One bit supplies only two patterns. Two bits supply four.
+Suppose there are $m$ distinct states, at least one. A fixed-width report needs at least $\lceil\log_2 m\rceil$ bits. The ceiling rounds up to the first whole width whose pattern count covers the states. We can attain it by assigning distinct patterns one at a time. The hard part is deciding which states the reader has to distinguish.
 
-Assume the editor pauses editing during a save, so exactly one of the following states applies at a time.
+Pause editing during a save. The editor needs three reports, saved, modified and saving. Two bits leave one spare pattern.
 
 | Report | Meaning for this one document |
 | --- | --- |
@@ -318,7 +338,7 @@ An implementation can retain the three version identifiers in the table and comp
 
 ## Three bits among a file's permissions
 
-One place an operating system puts several bits to work together is in the description it keeps of a file. Think back to the music player in Lesson 5. We wanted it to be able to read the playlist. Granting it the ability to change the playlist was a separate decision.
+The editor assigned meanings to positions and rules to transitions. A file's permissions offer another useful test. Changing whether an owner can edit the playlist from Lesson 5 should preserve the independent decision about reading it.
 
 The [Linux manual for file information](https://man7.org/linux/man-pages/man7/inode.7.html) describes the *mode bits* of a file. Three of these bits specify the owner's permissions. For a regular file, read the following positions from left to right.
 
@@ -336,7 +356,7 @@ What we can recover from `101` is quite precise once we know which three positio
 
 ## Detecting and correcting errors by repeating a bit
 
-A **repetition code** stores several copies of one bit. Restricting the allowed patterns makes it possible to detect some errors and sometimes recover the original value.
+Suppose we can afford three positions for the editor's one-bit answer. A **repetition code** spends the extra positions on copies. Assume the sender computed the right answer, the length stays fixed and a fault can invert individual positions. What can the reader promise?
 
 With two copies, `00` and `11` are valid. If exactly one bit flips, the reader receives `01` or `10` and detects the error. But `01` could come from `00` with the second bit flipped or from `11` with the first bit flipped. Both explanations require one error, so the original is ambiguous.
 
@@ -354,7 +374,23 @@ For example, a sender encodes `1` as `111`. If the middle bit flips, the reader 
 
 Two errors can defeat this rule. If `111` becomes `100`, the majority is `0` and the reader returns the wrong value. A fault that flips every bit turns `111` into another valid pattern, `000`.
 
-We spent three positions on one answer and gained the ability to correct one wrong reading. With the permissions we spent three positions on three separate answers. Every possible pattern made sense there. A wrong reading in the middle of `111` would produce the entirely plausible permission pattern `101`, leaving no clue in the pattern itself that anything had gone wrong.
+### How often does the majority fail?
+
+For a numerical prediction add a probability model. Suppose each copy flips independently with the same probability $p$ per transfer, where $0\le p\le1$, and the voter works perfectly. The copies contain identical data. Independence here concerns the *errors*. There are three choices for the sole intact copy when two flip, and one way for all three to flip. The probability $q$ of a wrong vote is
+
+$$
+q=3p^2(1-p)+p^3
+$$
+
+Subtract the error rate of one unprotected copy and factor.
+
+$$
+q-p=p(1-p)(2p-1)
+$$
+
+Tripling storage lowers the error probability exactly when $0<p<1/2$. With $p=0.01$ the result is $q=0.000298$, or 298 expected errors per million votes against 10,000 per million unprotected bits. These are predictions under our assumptions.
+
+Now let a single disturbance invert all three copies with probability $p$ and leave all alone otherwise. Every individual copy still has error probability $p$. The vote fails with probability $p$ too. Measuring the error rate of each copy separately would miss this failure. To justify replication we need evidence about joint failures. To reduce its space cost, we can share check bits across several data bits.
 
 ### Calculating the cost of locating an error
 
@@ -391,11 +427,13 @@ Number the seven positions from left to right. Place the four data bits `1011` i
 
 The resulting **Hamming (7,4) code** gives `0110011` for this input. If position 6 flips, we receive `0110001`. Check A still counts two ones. B now counts three and C counts one. The failed checks, called the **syndrome** when recorded as a bit pattern, identify the error. Only position 6 belongs to B and C but not A.
 
-In position order the possible single-error signatures are A, B, AB, C, AC, BC and ABC. They are all distinct. When the word arrives unchanged, all three checks pass. This argument works for every choice of the four data bits. Two errors can mislead the decoder. Flips at positions 2 and 4 also fail just B and C. Correcting position 6 then damages a data bit that arrived intact.
+In position order the possible single-error signatures are A, B, AB, C, AC, BC and ABC. Each bit flip toggles exactly the checks containing it, regardless of the data. These seven distinct signatures plus the all-clear result exhaust the eight syndromes, proving the construction works and explaining its limit. Flips at positions 2 and 4 together mimic a flip at 6. The decoder will corrupt a previously correct data bit. Compared with repeating four bits three times, we use seven positions instead of twelve and lose the ability to correct one error in each of several separate triples.
 
 ## Interpreting the same pattern as a number
 
-The pattern `101` represents read and execute permissions in the owner's mode bits. A repetition decoder recovers `1` from it. A program expecting an unsigned binary number applies a third rule called **place value**.
+Return to the vanishing dot. Three perfectly preserved copies of a flag cleared by a stale save handler give three votes for the wrong answer. The version invariant determines what to encode, synchronization determines which state we observe, timing determines when a sample is valid, and the code determines which corruptions we can repair.
+
+The same received `101` now has several precise readings. It grants read and execute in the owner's permission field. A repetition decoder votes for `1`. A program expecting an unsigned number applies **place value**.
 
 Give the three positions weights of 4, 2 and 1 from left to right. Each `1` contributes its weight and each `0` contributes zero. The value of `101` is 4 + 0 + 1 = 5.
 

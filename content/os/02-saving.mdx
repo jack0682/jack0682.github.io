@@ -3,10 +3,12 @@ title: "Editing and Saving a Document"
 slug: editing-and-saving
 lessonNumber: 2
 date: 2026-12-15
-summary: "Editing changes the working copy in memory. Saving writes a version to a file. Learn what a fresh read returns after you save, discard changes or edit the same file in two windows."
+summary: "Develop a save protocol that can distinguish a newer edit, a competing writer and an uncertain outcome after a power failure. Follow one version from the undo stack to durable storage."
 ---
 
-In a text editor with manual saving, typing changes the **working copy**, the text the editor holds in memory. **Saving** writes a version of that text to a file through the operating system. Until you save, another program reading the file can still get the earlier text.
+At 10:00 an editor begins saving `CAT`. While the save runs, you append `S`. At 10:01 the editor reports success. You attach the file to a message and close the window. The recipient gets `CAT`. If the editor also removed the unsaved indicator and closed without warning, your final letter is gone. Every byte the editor sent to the operating system may have arrived intact.
+
+The error lies in what the editor took the completion to mean. The **working copy** is the mutable document in memory. A **snapshot** fixes the contents chosen by a particular Save command. **Publishing** that snapshot makes it available through a destination name. A successful save can refer to a snapshot that is already older than the working copy.
 
 <Figure
   src="/images/os/saving/two-sources.webp"
@@ -18,9 +20,9 @@ In a text editor with manual saving, typing changes the **working copy**, the te
 
 In Lesson 1 we opened a file containing `COT`, selected `O` and typed `A`. Copy all three characters from the editor and paste them into an email. The message says `CAT` because the editor supplied the selection from its working copy. Attach the file from its folder before saving and the mail program reads `COT` from the file.
 
-To predict what the recipient gets, identify the file the mail program reads and check which saves finished before that read. A later save cannot change the bytes in an attachment the mail program has already copied.
+We will first construct a sequential specification. Each command finishes before the next begins, so the working copy at completion still equals the snapshot. Then we will relax that timing assumption, allow a second writer and finally allow a power failure. Each change exposes a different requirement for the save protocol.
 
-## The working copy and the file
+## The sequential contract for a named file
 
 A **file** is a collection of information that programs can keep and retrieve under a name. You can put a file in a folder, close the program that created it, and use the folder and name to find it again. In our example the file contains a short piece of plain text. All the files we use today are on the computer at your desk.
 
@@ -38,7 +40,7 @@ We will use an imaginary editor with particularly simple rules. It saves when yo
 
 For each operation, track the working text and the current contents of the file. When a command changes the save destination, also record which file the next Save will update.
 
-## How the editor reads a file into a working copy
+## Reconstructing a document from a byte stream
 
 The Documents folder contains `note.txt`. Its entire contents are the six lowercase letters `spring`, with no trailing space or newline.
 
@@ -91,7 +93,7 @@ The exclamation mark means factorial, the product of integers from 1 through its
 
 Return to the original one-line file containing `spring`.
 
-## How typing changes the working copy and the unsaved indicator
+## Document versions and the unsaved indicator
 
 Put the caret after the `g`. Type a space and then `rain`. The working copy grows from six characters to eleven. A second program opening `note.txt` still reads the original six.
 
@@ -144,9 +146,31 @@ The first Undo makes the window show the exact text we opened. The file now cont
 
 The last row explains why comparing two ordinary counters would fail. After the second Undo, the user chose a different edit. Qt discards the command that would have restored rain. The new list also has a position 1, but reaching it now produces wind. Qt returns `−1` for a saved position that can no longer be reached. If the user had pasted rain again as a new command, this history rule could still show a mark even though comparing the text directly would find a match. Neither rule detects another program replacing the file behind the editor’s back.
 
-## Saving a complete document and handling write failures
+### A completion belongs to one snapshot
 
-In this editor, a successful Save means a fresh read of the destination file will return the text you chose to save, assuming nobody else changes it. Saving `spring rain` changes `note.txt` from six characters to eleven. The editor already shows those eleven characters, so the text on screen stays the same.
+Now allow typing during a save. Give each distinct history node a unique integer identifier. Undo can revisit an older node. A new edit after Undo always receives a fresh identifier. Include the encoding and line ending settings in the node because changing either can change the bytes. For one destination with one writer, let $w$ identify the current node, $b$ the last successfully published node and $s$ the node captured by an outstanding save. The editor uses a conservative dirty flag $D$, where brackets give 1 for a true condition and 0 otherwise.
+
+$$
+D=[w\ne b]
+$$
+
+Suppose the opened `COT` has identifier 40. Replacing O creates 41. Saving retains an immutable reference to 41. Appending S creates 42 while the writer is busy.
+
+| Event | Working $w$ | Published $b$ | In flight $s$ | $D$ |
+| --- | --- | --- | --- | --- |
+| Open | 40 | 40 | — | 0 |
+| Edit and start Save | 41 | 40 | 41 | 1 |
+| Append S | 42 | 40 | 41 | 1 |
+| Publish 41 | 42 | 41 | — | 1 |
+| Undo S | 41 | 41 | — | 0 |
+
+On publication assign $b\gets s$, leaving $w$ alone. Assigning $b\gets w$ would certify 42 without ever writing it. The rule also explains a less obvious case. If the user undoes to 40 while 41 is in flight, the flag temporarily clears. Publication of 41 then makes the working copy dirty again. Closing must account for a pending save even when the flag is clear.
+
+Capturing just the identifier fails if a worker encodes a live buffer while it changes. It could read a prefix from 41 and a suffix from 42. Copying the whole snapshot prevents that at a cost proportional to its length. Sharing immutable chunks across versions saves repeated copying but requires retaining old chunks until all outstanding readers release them.
+
+## Writing and publishing one complete version
+
+For the next example hold the working copy fixed during Save. A successful publication must make a fresh open of the destination yield exactly the chosen bytes until another writer changes them. This includes the length. It says nothing yet about the result after a power failure. The editor can continue displaying `spring rain` throughout the operation as `note.txt` grows from six bytes to eleven.
 
 The editor first needs a **destination**, the place where it intends to put the result. Opening the file gave it both the text and a location to remember. For an ordinary Save, our editor uses that location again. It prepares the information that will represent the whole current document, including the space. It then asks the operating system to put that information in the file.
 
@@ -186,7 +210,7 @@ Use deliberately tiny blocks with $B=4$. The old `spring` needs $u(6)=2$ blocks.
 
 So the result of a failed save depends on how far the work got and how the editor arranged its writes. From here through the next few examples, every save succeeds.
 
-## What Save, Discard and Cancel do when you close a document
+## Closing a document with pending changes
 
 Closing ends the editing session. With unsaved changes, our editor first asks whether it should write the working copy to the file. Suppose the working copy is `spring rain` and the file still contains `spring`.
 
@@ -210,7 +234,7 @@ Cancel can be confusing because there are several things you might want to take 
 
 Now consider the order when saving fails. If the editor threw the working copy away as soon as you clicked Save, a refusal to write could leave you without the five new characters. Keeping the document open until a successful save gives you a way to respond to the failure. The order of two small operations determines whether you still have that choice.
 
-## Reopening reads the last version saved to the file
+## The version selected by reopening
 
 A **fresh read** gets data from the file at the time of the read. Our editor makes a new working copy from that data each time you reopen a closed document.
 
@@ -237,7 +261,7 @@ There is a second way to reach the right-hand picture. Begin again with yesterda
 
 Discard left the file unchanged in both examples. In the first, it discarded an addition. In the second, it discarded a deletion. To predict what reappears, find the last successful save to that file and read the text recorded then.
 
-## Save As gives the next save a destination
+## Binding each save request to its destination
 
 So far, we have been able to say *the file* because there was only one possible destination. Suppose you want to keep yesterday’s one-word note and develop today’s phrase into a poem. The original file is still `note.txt`, and the working copy already says `spring rain`. You choose **Save As**, select the same folder, and enter a new name, `copy.txt`. There was no file with that name in the folder.
 
@@ -257,7 +281,7 @@ Consider a variation in which the editor also offers **Save a Copy**. Suppose th
 
 These are rules for our imagined commands. When learning a particular editor, it helps to check which document remains open after making a copy. Two editors can leave exactly the same pair of files in a folder and have different instructions ready for the next Save. The destination the editor remembers is part of its state, just as the position of the caret is.
 
-## How saving from a second editor can overwrite an earlier update
+## Concurrent writers and lost updates
 
 We can now relax the assumption that only one program works on the file. Imagine two independent editors, each with its own working copy. Both read `note.txt` while it contains `spring`. In one you add `rain` and in the other you add `wind`, with a space before each new word.
 
@@ -307,6 +331,14 @@ If the left editor acquires the lock first, the right editor must wait or report
 
 This design assumes every writer cooperates and uses the same lock path. Another program can ignore the lock file. Comparing contents also tests only the current bytes. A change from `spring` to `summer` and back to `spring` would pass the comparison. Detecting every intervening save would require additional information, such as a version number advanced by all writers.
 
+### Ordering two requests from the same editor
+
+There is a second race even with one application. Suppose two workers prepare 41 and 42 for the same path. Worker 42 finishes first. If each worker renames its own temporary file on completion, the final path can go from 42 back to 41. Ignoring an old completion in the user interface leaves the wrong file in place.
+
+Order the **requests** with a monotonically increasing ticket per destination. History identifiers alone cannot serve as tickets. After Undo, a new request may deliberately publish an older node. One simple policy runs a single queue per destination in ticket order. Preparation can run in parallel if publication waits its turn. Under the shared lock, check the external base, replace the file and update the recorded base before admitting the next publication. A failed check suspends dependent requests for reconciliation. A successful earlier save by this queue advances the expected base for its successors.
+
+Serializing publication can delay a short save behind a large one. A policy that drops superseded automatic saves reduces that delay only if no caller was promised that the skipped version would actually become visible. Capture the destination along with the snapshot so a later Save As cannot redirect a pending request.
+
 ## Automatic saving and session recovery
 
 Automatic saving updates the document file. Session recovery can restore the working copy from a separate backup. Both can show you yesterday’s text when you restart the editor. They differ in what another program can read from `note.txt`.
@@ -319,7 +351,7 @@ One program can provide both features. The [Visual Studio Code editing guide](ht
 
 This gives particular force to the phrase *a fresh read* in Figure 2.4. Returning to a tab that was already open can show you an existing working copy. Starting an editor again can show you a restored one. For evidence about what a recipient would find in an attachment, the relevant observation is what an independent reader gets from the file selected for sending.
 
-## File caching and durability after a power loss
+## Visibility, durability and recovery after a crash
 
 A fresh read verifies which data the operating system can return now. To determine whether `spring rain` would survive a sudden power loss, we also need to know whether the data has reached storage that retains it without power.
 
@@ -332,6 +364,21 @@ The distinction matters even after the editor exits. The editor can release its 
 **Durability** describes whether an update survives a specified failure. To reason about durability we need to say which failure we mean and what work was complete when it happened. Closing an editor normally, having the editor stop unexpectedly, and cutting power to the entire computer each leave different parts of the system available to finish pending work.
 
 Linux gives programmers separate operations that make this distinction visible. Its [manual for write](https://man7.org/linux/man-pages/man2/write.2.html) explains that a successful write can return before the data reaches the drive. The [manual for fsync](https://man7.org/linux/man-pages/man2/fsync.2.html) describes an operation that asks the system to send changed file data and associated information to storage and wait for the device to report completion. It also points out a further detail for a newly created file. Ensuring that the folder records the new name can require a separate step.
+
+### Failure boundaries in a Linux replacement protocol
+
+Assume a local file system supporting file and directory synchronization, a device that honors flushes, a previously durable destination, a trusted directory and no competing writer. Use a fresh temporary file in that directory. Write all bytes, retrying a [short successful write](https://man7.org/linux/man-pages/man2/write.2.html) from the first unwritten byte. Set required metadata. Check synchronization and close results before replacement. The table describes the last successful step.
+
+| Step | Fresh open of destination | Claim after power loss |
+| --- | --- | --- |
+| Write temporary file | Old | Original destination preserved |
+| `fsync` temporary file | Old | New data synchronized, temporary name may be lost |
+| [`rename` over destination](https://man7.org/linux/man-pages/man2/rename.2.html) | New | Persistence of the name change still unconfirmed |
+| `fsync` parent directory | New | New binding and data durable under the assumptions |
+
+The rename is the **linearization point** for publication. An open racing with replacement can obtain either file, and an already open reader may continue reading the old one. The final directory synchronization establishes the later boundary at which this protocol can acknowledge durability. The live atomicity of rename alone does not specify a file system's recovery behavior.
+
+If directory synchronization reports an error after rename, a failure message saying “the original is unchanged” is false. Record that the replacement is visible and durability remains uncertain. A blind retry could overwrite another writer's intervening change. Reopen and verify the current version under the shared lock before deciding how to recover. Similarly, a process can crash after the final synchronization but before sending its acknowledgement. Absence of a reply is compatible with a durable update.
 
 ### A second update while the first is going to storage
 
@@ -357,6 +404,6 @@ The editor also has its own unsaved indicator. It answers whether the working co
 
 Reopening a document can establish that a new reader sees the saved version. It cannot establish that the version will survive a power failure. [Lesson 7](/os/a-document-from-key-to-disk/) examines the steps a Linux editor can take to make both the new data and the file name durable.
 
-To make the email and its attachment agree, save `CAT` to the intended file before attaching it. If you use Save As, attach the new file. The contents depend on which version you saved, the destination you chose and when the mail program read it.
+Return to the missing S. The attachment captured 41 because that version had been published. Closing should still protect 42. Even a successful directory synchronization for 41 changes nothing about 42. A precise acknowledgement identifies the destination, the snapshot and the strongest completed step. Losing any one of these three facts permits a false claim of success.
 
 [Lesson 3](/os/files-and-devices/) explains how a program copies a photograph called `lake.jpg` between two different storage devices. We will trace how the system uses a file name to locate its bytes and how the program checks how many bytes it copied.

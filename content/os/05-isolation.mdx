@@ -6,9 +6,9 @@ date: 2026-12-15
 summary: "The CPU checks memory accesses against each process's address space. The kernel checks file requests against permissions. Follow a playlist edit to see when another app can read it."
 ---
 
-**Isolation** gives each running program private state. For example, an editor can add Lake to a playlist in memory while a music player keeps playing its own copy of Rain and Wind. A memory write by the player can change its volume without changing the editor's text.
+A music player stores 55 at virtual address 32,767. An editor loads a byte from address 32,767 and still sees its line number, 3. Later the editor saves a new song called Lake. The player opens the playlist again and sees Lake. Both observations follow from the same design decision. The operating system controls which objects each program can reach and which operations it can perform on them.
 
-**Protection** enforces rules about who can access a resource and what operations are allowed. The CPU checks memory accesses using rules the operating system sets for each process. When an app asks to open a file, the operating system can allow reading and deny writing. These two checks let apps share a playlist file while keeping their working copies private.
+**Isolation** is a property of the resulting executions. For the private bytes in this example, a store by the player must leave the editor's values unchanged. **Protection** is the machinery that enforces access rules. A CPU checks a translation and its permissions on a store. The kernel checks a path and a requested access mode on a file open. To establish isolation we need to account for every route to a write, including cached translations and references acquired before a rule changed.
 
 <Figure
   src="/images/os/isolation/private-draft.webp"
@@ -18,9 +18,9 @@ summary: "The CPU checks memory accesses against each process's address space. T
   caption={<><strong>Figure 5.1</strong> Lake appears in the editor's working copy. To determine whether it has reached the file, read the file again.</>}
 />
 
-In [Lesson 4](/os/sharing-time-and-memory/), the operating system assigned memory to each app. Suppose a bug causes the player to write the volume to the wrong address. The outcome depends on which memory that address selects for the player and whether the player can write there.
+[Lesson 4](/os/sharing-time-and-memory/) accounted for the memory each app occupies. Here we will derive when two private pages can safely occupy a single physical frame, estimate how long that saving lasts under random writes, then examine how the same reasoning changes for an intentionally shared file.
 
-## The saved file, the editor's document and the playback queue
+## Identifying the object changed by an edit
 
 Our playlist is an ordinary text file named `playlist.txt`. The player in this lesson understands a very simple convention. Each line names a song in a small music library. The first line gives the first song to play, the second line gives the next song, and so on. Many players use more elaborate formats. A line per song will let us account for every change by eye.
 
@@ -38,7 +38,7 @@ Now add Lake in the editor. The working document has three lines. The file still
 
 As [Lesson 2](/os/editing-and-saving/) showed, the editor must save its changes for a fresh read of the file to include Lake. Reading the editor's unsaved text would require a different kind of access. To see why the player's ordinary memory instructions cannot reach that text, we need to examine how a CPU interprets addresses.
 
-## Each process has its own address space
+## Resolving a virtual address in a particular process
 
 A **program** is a set of instructions. A **process** is one running instance of a program, with its own execution state and resources. State includes information that affects future actions, such as the current playback position or the text the editor would restore on Undo.
 
@@ -77,6 +77,14 @@ Give slot 7 a concrete address. For this calculation each slot holds one byte, e
 
 A **page frame** is a page-sized block of physical memory. Address translation replaces the virtual page number with a frame number and keeps the offset. Here are two possible rows from different page tables.
 
+Let $p$ denote the active address space, $v$ the virtual page number and $d$ the byte offset within that page. Write $f_p(v)$ for the physical frame number of a present mapping. With $B$ bytes per page, the physical byte address $a$ is
+
+$$
+a=B f_p(v)+d.
+$$
+
+Only the frame selection depends on $p$. The offset passes through unchanged. If two mappings select different frames of the same size, the intervals of physical addresses cannot overlap. If they select the same frame, equal offsets select the very same byte. Access rights decide which operations may use that identity.
+
 | Process | Virtual page | Physical frame | Physical byte address |
 | --- | ---: | ---: | --- |
 | Editor | 7 | 20 | `20 × 4,096 + 4,095 = 86,015` |
@@ -96,7 +104,7 @@ $$
 
 At $B=4096$ and $d=4095$, a one-byte read ends at 4095, still on the first page. Two bytes end at 4096, on the next page. Even a full 4,096-byte read starting at offset 1 spans two pages. Starting at offset 0 instead gives $1+\lfloor4095/4096\rfloor=1$. Dropping the minus one would falsely require permission on a page we never touch. A zero-length range touches zero pages and must be handled separately. The count concerns coverage. A CPU may already have some or all of the translations cached.
 
-## How the CPU checks a memory write
+## Enforcing write permission across page tables and CPUs
 
 A mapping protects memory only if an application cannot change the translation rules on its own. The CPU distinguishes two levels of authority for this purpose.
 
@@ -137,11 +145,27 @@ Suppose the editor creates a child process to analyze the current document. On L
 | Child attempts to store 4 | Frame 20, read-only | Write fault | Frame 20 still holds 3 |
 | After handling and retry | Frame 20 | Frame 81, writable | Frame 20 holds 3, frame 81 holds 4 |
 
-Why restrict the parent too? If it could keep writing to frame 20 while the child read from it, the child would observe subsequent edits. Both mappings therefore have to prevent direct writes while they share this private data.
+Suppose the parent still has a writable TLB entry for frame 20 on a second core. Its next edit can reach the child's bytes without taking a fault, even if both page tables now say read-only. Before the child can rely on its snapshot, the kernel must finish withdrawing that permission on all relevant cores and coordinate concurrent parent writes. For the example, assume a single parent thread at creation and no device writes.
 
 The kernel keeps enough information to distinguish a temporarily protected private page from one that must always remain read-only. On the child's fault it checks that policy. In this example both mappings are still live. The kernel allocates frame 81, copies all 4,096 bytes, updates the child's mapping and invalidates the obsolete translation. Only then can the processor retry the original store. The single changed byte now occupies physical address `81 × 4,096 + 4,095 = 335,871`. A second store to the same writable page needs no further copy.
 
 A simple implementation counts the live mappings to each frame. Frame 20 goes from one to two mappings at creation, then back to one when the child gets its copy. If the child exits without writing, no second data frame is needed for this page. [MIT's xv6 copy-on-write exercise](https://pdos.csail.mit.edu/6.1810/2023/labs/cow.html) specifies this counting scheme and the failure case when allocation fails. The teaching kernel terminates the faulting process in that case. Linux has its own memory management policies. In either system allowing the failed store to modify the shared frame would break the promised isolation.
+
+### Two simultaneous faults in the child
+
+Consider a model with two threads in the child after creation, coherent memory, and no other aliases for the page. Both threads write the same virtual page but target distinct bytes. We need two properties. While parent and child share the data frame, neither may have an effective writable translation to it. Once a child store completes, a later read of that byte in the child must see the result in the absence of another write, with the threads synchronized before the read.
+
+The first property alone permits a subtle error. Both threads fault and copy frame 20, one into frame 81 and one into frame 82. Thread A installs 81, retries and writes 4 at offset 4,095. Thread B installs its earlier copy in 82 and writes 7 at offset 0. The parent is intact. The child's last byte has reverted to 3. Even a lock around each page table update would permit this execution if B never checked what A had installed.
+
+A reference keeps the frame allocated. To keep its bytes stable as well, assume every mapping of the source, including the parent's, stays read-only until all copies in progress have finished. A parent that writes during this interval must obtain its own private frame. The model excludes other writers such as a device transferring data directly into this frame. Under these assumptions the following protocol works.
+
+1. Under a lock for the mapping, record the frame, the copy-on-write state and a generation number that changes on every replacement or permission change. Hold a temporary reference to the source frame so that it cannot be freed or repurposed.
+2. Release the lock, allocate a private destination and copy the immutable source. Reacquire the lock. If the generation or state changed, discard the unpublished copy, release the temporary reference and retry against the current mapping.
+3. Otherwise install the initialized destination, advance the generation and coordinate invalidation of the old translation. Serialize other fault handlers through completion of this transition. Retire the old mapping reference only when stale translations can no longer reach the frame. Drop the temporary reference and resume the store.
+
+At most one installation can succeed for the original generation. The second thread retries on the winner's writable frame. Either store can execute first because the offsets differ. Copying outside the lock shortens the time other threads wait for allocation, at the cost of a possible wasted copy and transient extra memory. A kernel copying data into user memory through a separate privileged mapping must honor the same private-write rule. The [xv6 lab's `copyout` requirement](https://pdos.csail.mit.edu/6.1810/2024/labs/cow.html) illustrates this last path. The generation protocol above is a design for analysis.
+
+### Counting retained frames after private writes
 
 To calculate the physical cost, take $N$ distinct resident data pages of $B$ bytes each. The parent keeps all its mappings and never writes. The child writes to $D$ distinct pages, with $0\le D\le N$. Assume no eviction, no other sharers and exactly one new frame on the first child write to each of those pages. Count the bytes $M$ occupied by the data frames of both processes together, excluding page tables and kernel bookkeeping.
 
@@ -156,7 +180,25 @@ $$
 
 An immediate full copy would occupy $2BN$ bytes. Subtracting $M$ leaves $B(N-D)$ bytes saved. For $N=100$, $B=4096$ and $D=3$, the processes hold 103 distinct frames or 421,888 bytes. They save 97 frames or 397,312 bytes. Three one-byte stores in the same page give $D=1$ instead, adding just 4,096 bytes to the original allocation. Once $D=N$, the saving in data frames vanishes even though the copies were spread over time.
 
-## Granting read access to a selected file
+### Predicting the effect of locality
+
+Assume $K$ independent one-byte stores, each equally likely to choose any of the $N$ pages, with repeated choices allowed. For page $i$, let $I_i$ equal 1 if any store touches it and 0 otherwise. A single store misses that page with probability $1-1/N$. Independence across stores gives the probability that every store misses. Subtract from one to obtain the mean of this indicator.
+
+$$
+\mathbb{E}[I_i]=1-(1-1/N)^K
+$$
+
+The expectation operator $\mathbb{E}$ averages over repeated draws of the entire sequence. Since $D$ is the sum of the indicators, linearity gives
+
+$$
+\mathbb{E}[D]=N[1-(1-1/N)^K].
+$$
+
+The indicators themselves can be dependent. For one store, hitting one page excludes every other page. Linearity still applies. With 100 stores on 100 pages the mean is about 63.40 copied pages and the expected total is about 669,273 bytes. An individual run always occupies an integer number of frames.
+
+Concentrate those same 100 stores on four pages. At most four extra frames can survive, so the total is bounded by 425,984 bytes. A sequential pass writing once per page costs 819,200 bytes. These workloads transfer the same 100 application bytes. The distribution of first writes determines memory use and the number of copies in the sequential model. Estimating elapsed time would also require allocation, fault and invalidation costs.
+
+## Defining access rights for one selected file
 
 To build its queue, the player needs the saved titles. The system can grant access to `playlist.txt` while keeping `note.txt` and the editor's private memory inaccessible.
 
@@ -209,9 +251,11 @@ On a system with a conventional file interface, the player asks to open the file
 
 Earlier, the player succeeded in opening the file for reading. A successful open can give the caller a **handle**, a reference it can use in later requests. On Linux a program refers to an open file using a small number called a file descriptor. The system keeps track of what kind of access the program obtained when it [opened the file](https://man7.org/linux/man-pages/man2/open.2.html). A read-only opening gives it no way to write through that reference. Even a player that kept its old read-only reference would still need a way to get write access.
 
-That sequence separates a decision from its enforcement. Our table records the decision we want. The kernel's checks at open and the restrictions on subsequent uses of the reference help enforce it. A system that allowed the player to write through a read-only reference would violate the policy even if its Open dialog behaved impeccably.
+The table specifies a policy over triples of caller, object and operation. Checking that policy at open establishes a reference with a restricted set of operations. A later write through that reference can fail without a fresh path lookup because the open mode already excludes writing. To prove that the player cannot change the saved order, we must still check whether another authorized operation could change what a future open returns.
 
 There is another way the saved order might change. Some editors save a new file alongside the original and then give the new file the original name. A directory keeps track of which file a name refers to. Replacing that association changes what tomorrow's reader will find, even if the old file's contents are left intact. The [rules for renaming a file on Linux](https://man7.org/linux/man-pages/man2/rename.2.html) include checks on the directories involved.
+
+Suppose the player opens file A, then the editor atomically replaces the playlist name with a link to file B in the same directory. On Linux the player's existing descriptor still refers to A. Seeking back to offset zero on it can return the old list. Closing it and reopening the path reaches B, assuming no intervening change. Any promise that Reload displays the new list must specify which operation Reload performs.
 
 This explains why we specified the folder permissions as well. To protect the contents of one particular file we need to control writes to it. To protect what a person gets by opening a particular name, we also need to consider who can change the directory entry. Lesson 3 gave us two ways of talking about the photograph on a drive. Here those two descriptions lead to different protection requirements.
 
@@ -317,6 +361,14 @@ A possible design gives each saved version a number. Both apps start from versio
 
 The service must check the version and commit the change as one **atomic operation**. A competing save cannot take effect between those two steps. Otherwise both apps could check version 8 successfully before either writes, and the second write could still erase the first. This property is called **atomicity**.
 
-To explain a change, first identify where it happened. A write to private memory depends on the process's mapping. Writing directly to the original playlist file requires permission to write to that file. Updating an existing queue requires a new read in our player. Preserving simultaneous edits also requires coordination between writers.
+More precisely, let $v$ be the service's current version, $b$ the base version supplied by the client, $x$ the current contents and $y$ the proposed replacement. For one file with a single authority and unbounded version numbers, a successful save has this transition.
+
+$$
+(v,x)\to(v+1,y)\quad\text{if }b=v
+$$
+
+On a mismatch the state is unchanged. Two proposals based on version 8 cannot both succeed because the first success makes the predicate false for the second. Reusing 8 after deleting and recreating the file would break this argument. A service can pair a creation identifier with the revision to distinguish different lifetimes. It must mediate every writer, including replacements by rename. Whole-file validation may reject two edits to different lines. Accepting both requires a merge rule that defines how changes to song order interact with additions.
+
+The child fault handler and the playlist service both do expensive work on a snapshot. Each must confirm that the snapshot is still current when publishing the result. In the memory case a failed check means the kernel must retry the store against the current mapping. In the playlist case retrying the old contents with a newer version number would erase Lake again. The application must rebuild the proposed change from the new list or report a conflict.
 
 Even a successful read can leave the player unable to find a recording. One app might treat Rain as a title and another as an exact filename. [**Lesson 6**](/os/file-interfaces-and-formats/) explains how file operations deliver bytes and how a file format tells an app what those bytes mean.

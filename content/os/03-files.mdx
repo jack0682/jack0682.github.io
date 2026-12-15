@@ -3,10 +3,22 @@ title: "Files and Storage Devices"
 slug: files-and-devices
 lessonNumber: 3
 date: 2026-12-15
-summary: "A path identifies the file to open. The file system locates its bytes on a drive. A copy program reads and writes those bytes in order, even when the two drives store them in different ways."
+summary: "Prove that a copy preserves every byte when transfers finish out of order. Trace file offsets through ext4 and estimate the separate contributions of positioning, transfer and queuing to read latency."
 ---
 
-A **regular file** contains a sequence of bytes, each a number from 0 to 255. Text documents and photographs are examples. To copy `lake.jpg` from a laptop to an external hard drive, a program opens the original, creates a second file and writes the bytes it reads from the original in the same order. **An exact copy of the contents has the same length and the same byte value at every position.**
+A copy program splits `lake.jpg` into three pieces. The last piece arrives first. Writing it at its final offset makes the new file appear 2,500,000 bytes long almost immediately, even though the first two million bytes are still missing. A progress indicator based on file length alone would report 100% at the very moment the program has transferred only 20%.
+
+A **regular file** exposes an ordered sequence of bytes, each an integer from 0 to 255. Fix one version of the source throughout the copy. Let $S$ and $C$ denote source and destination byte sequences, $L$ and $L_C$ their lengths in bytes, and $i$ a zero-based byte offset. Exact content equality requires both conditions
+
+$$
+L_C=L
+$$
+
+$$
+C[i]=S[i]\quad(0\le i<L).
+$$
+
+The first test rules out an extra tail. The second rules out missing or displaced content even when the length is right. We will derive a way to preserve both properties as the operating system maps names to files, file positions to storage blocks and blocks to requests that can finish in different orders.
 
 <Figure
   src="/images/os/files/photo-and-drive.webp"
@@ -20,7 +32,7 @@ Zoom in until only the mountain is visible and the copy will still include the l
 
 The laptop stores the original in flash memory. The external drive records the copy magnetically on a spinning disk. The operating system offers the same file operations on both devices. A path tells the system which file to open. A byte offset gives a position in that file. A block number identifies a unit of storage on a drive.
 
-## How a path identifies the file to open
+## From a pathname to a file object
 
 Imagine the copy has finished. A **file manager** is the program that lets you browse folders, select files, and do things like copy or rename them. Here it has two windows open. Pictures belongs to the laptop. Backup is a folder on the external drive.
 
@@ -59,7 +71,7 @@ At `Travel` there is an additional step. To **mount** a file system is to make i
 
 Several [path resolution errors](https://man7.org/linux/man-pages/man7/path_resolution.7.html) distinguish where the search stopped. A missing `Backup` gives `ENOENT`. A regular file called `Backup` with another component still to look up gives `ENOTDIR`. Without permission to search `Travel`, the program can get `EACCES` before learning whether `Backup` exists. None of these cases requires the operating system to interpret a JPEG header.
 
-## File contents, byte order and length
+## The byte sequence that a copy must preserve
 
 A file’s length counts the bytes in its contents. An empty file has length zero and can already have a name in a directory. To calculate the length of a text file from its text, we need to know how the editor encodes its characters.
 
@@ -77,7 +89,7 @@ A **file format** defines how to interpret a file’s bytes. A viewer uses the J
 
 Imagine replacing the photograph with a recording made beside the lake. The program that plays the recording will need to understand how those bytes describe sound. The copying program has the same task as before. For an exact copy of the contents, **the lengths must agree and the byte at every position must agree**. That one test works for the note, the photograph, and the recording.
 
-## Opening a file and reading it in pieces
+## Open file descriptions and shared offsets
 
 To give a program a precise way to ask for part of a file, we need a way to specify where the part begins. A **byte offset** counts how many bytes come before a position, measured from the start of the file. The first byte has offset zero because nothing precedes it. At offset six we have already passed six bytes. In `spring rain` the byte waiting there is the space.
 
@@ -100,7 +112,11 @@ The [Linux rules for reading](https://man7.org/linux/man-pages/man2/read.2.html)
 
 Each independent open of a regular file on Linux starts with its own current offset. If a second program opens `note.txt` after the first has received `spri`, the two offsets are now four and zero. The second program can read `spri` while the first continues at `n`. Both read the same file contents.
 
-## File operations on SSDs and hard disks
+The distinction between a descriptor and an **open file description** becomes important with two workers. On Linux each independent [`open`](https://man7.org/linux/man-pages/man2/open.2.html) creates a description holding the offset and status flags. A descriptor refers to it. Duplicating a descriptor with `dup` creates another reference to the same description. After a four-byte read through the original descriptor, the duplicate also sees offset four.
+
+Suppose worker A sets this shared offset to 0, worker B sets it to 4, and only then does A read. Even if each individual system call executes atomically, A begins at 4. The desired operation spans two calls. [`pread`](https://man7.org/linux/man-pages/man2/pread.2.html) takes the starting position as part of the read and leaves the shared offset alone. A can now request offset 0 while B requests 4. Each must still handle a short result and a change to the underlying data remains possible. Position independence solves only the first race.
+
+## The same read operation on two storage technologies
 
 In both Pictures and Backup the viewer opens a path, reads bytes using the resulting handle and closes the handle. The operating system and the drive perform different physical operations to supply those bytes.
 
@@ -124,7 +140,7 @@ An **abstraction** specifies what operations mean while allowing the implementat
 
 If both copies of the photograph have identical contents, the viewer can expect identical bytes at offset seven. To predict how long it will wait for them, we need to know more about the two drives in Figure 3.3.
 
-## How a file system maps byte offsets to storage blocks
+## Block placement, service time and queueing
 
 Look closely at the surface of the hard disk. In a simplified drawing, the information lies along concentric circles called **tracks**. Each track is divided into short stretches called **sectors**. The highlighted part of the drawing represents one such stretch.
 
@@ -165,6 +181,54 @@ $$
 $$
 
 The left side is the average number of bytes per region. The right side counts how many bytes could transfer during one positioning delay. With $r=7200$ and $s=0.005$, we get $p\approx0.00917$ seconds. Using the unrounded value and $v=125{,}000{,}000$ gives $vp\approx1{,}145{,}833$ bytes, where $\approx$ means approximately equal. For the photograph, two regions average 1,250,000 bytes each. Three average only about 833,333 bytes each. Already at three regions the expected positioning time of 27.5 ms exceeds the 20 ms transfer time.
+
+### Separating device service from time spent waiting
+
+The 9.2 ms calculation describes an isolated request. Now use a deliberately simple single-server model. The drive processes one request at a time in arrival order, with no preemption, merging or idle gaps while work waits. Number requests starting at 1. For request $i$ let $a_i$ be the arrival time, $b_i$ the service start, $s_i$ the service duration and $f_i$ the finish time. Use milliseconds throughout. Initially the device is free at $f_0=0$ and arrivals are nonnegative.
+
+$$
+b_i=\max(a_i,f_{i-1})
+$$
+
+$$
+f_i=b_i+s_i
+$$
+
+Service can start only after both arrival and the previous finish. Subtract arrival from start to obtain queueing delay $w_i$. Subtract it from finish to obtain response time $R_i$.
+
+$$
+R_i=f_i-a_i=w_i+s_i
+$$
+
+Give three reads nearly the same service cost as the isolated 4 KiB read, rounded to 9 ms. Treat that duration as fixed for this trace.
+
+| Request | Arrival | Start | Finish | Wait | Response |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 0 | 0 | 9 | 0 | 9 |
+| 2 | 2 | 9 | 18 | 7 | 16 |
+| 3 | 5 | 18 | 27 | 13 | 22 |
+
+The third read waits longer than it runs. Accelerating its transfer alone cannot remove the 13 ms spent behind the first two. If service stays at 9 ms and arrivals repeat every 8 ms, substitution in the recurrence gives $w_i=i-1$ milliseconds. The latency grows without bound despite a constant cost per read. At exactly 9 ms spacing this deterministic queue remains empty between completions and arrivals, but has no spare capacity to absorb a persistent delay.
+
+### Deriving a concurrency requirement from the trace
+
+At time $t$ let $Q(t)$ count requests that have arrived and have yet to finish, including the one receiving service. Each request contributes one to this count for exactly its response time. Over a window of length $H$ milliseconds that starts and ends empty, with $n$ requests completed, the area in request-milliseconds is
+
+$$
+\int_0^H Q(t)\,dt=\sum_{i=1}^n R_i.
+$$
+
+Divide by $H$. Denote the time-average count by $\bar Q$, completions per millisecond by $\lambda=n/H$ and the arithmetic mean response by $\bar R$. This gives the finite-trace form of Little's law.
+
+$$
+\bar Q=\lambda\bar R
+$$
+
+In the table the area is $9+16+22=47$ request-ms. Over 27 ms the mean number outstanding is $47/27\approx1.74$. Counting only the waiting requests gives $20/27$ instead. The difference is exactly one because the device was busy throughout. For a window cutting across active requests, include only the parts of their lifetimes inside the window in the area calculation.
+
+For a parallel device targeting 50,000 completions per second at a mean response of 200 microseconds, the required mean number outstanding is $50{,}000\cdot0.0002=10$. A program capped at four outstanding requests cannot achieve both numbers without other sources of concurrency. Raising the cap to ten gives no guarantee of success. The response time itself can increase as the queues fill.
+
+Linux's [multi-queue block layer](https://docs.kernel.org/block/blk-mq.html) permits multiple requests in flight and identifies completions by tags. Completion order can differ from submission order. The serial recurrence therefore describes a particular scheduling model. The area identity still applies to a parallel system if arrivals, departures and the outstanding count all refer to the same boundary. Counting application reads against device completions would mix units of work because the cache can satisfy a read and the block layer can merge requests.
 
 The drive contains electronics called a **controller** that handle details such as positioning the head. The computer can ask for data in numbered units called **blocks**. Each holds a fixed number of bytes on a given drive. The controller works out how to obtain the data for a particular block. A block number is useful even on an SSD, whose controller can find the data in flash cells. A shared way to number units of storage allows much of the operating system to work with either drive.
 
@@ -241,7 +305,7 @@ $$
 
 At $x=1{,}638{,}398$ with $B=4096$, we have $j=4094$. Returning two bytes fills the first block exactly and $N=1$. A third byte makes the numerator 4,097 and $N=2$. Four bytes still touch two blocks. If $x=L$ or the request length $q=0$, then $t=0$ and we must set $N=0$ directly. At the end of this photograph $j=1440$, so blindly rounding up would count a block even though the program received nothing. This count describes the file offsets returned. A cache can satisfy a read without any device request.
 
-## Copying a large file with a smaller buffer
+## Correctness of sequential and parallel copies
 
 Return to `lake.jpg`. Suppose the file contains 2,500,000 bytes, and the program doing the copying sets aside room in working memory for 1,000,000 bytes. A temporary area that holds data on its way from one place to another is called a **buffer**. We can follow a complete copy with just this one buffer. Assume the original stays unchanged throughout, the destination name is free, and nobody else writes to the new file.
 
@@ -257,7 +321,41 @@ There is a trap in the third step. Imagine that the last read filled the front h
 
 The count reported by a [write](https://man7.org/linux/man-pages/man2/write.2.html) deserves just as much attention. Suppose the first write accepts only 600,000 bytes. The reader has reached 1,000,000 and the writer has reached 600,000. The missing 400,000 are still in the buffer. If the program can continue, it should write just those remaining bytes before reusing the space. Sending the entire million again would repeat the first 600,000. Reading the next million too soon would wipe out the piece still waiting to be written.
 
-There is a simple way to check the reasoning after any number of trips through the buffer. **Each time the program is ready to refill it, the new file should contain exactly the part of the original read so far.** At the start both counts are zero. Each complete transfer extends the match by the number of fresh bytes received. At the end there is nothing left in the original to add. The argument works for any buffer size, including one that fits the entire file.
+### Proving correctness for a single buffer
+
+Let $r$ count bytes read, $w$ bytes accepted by the destination, and $B$ buffer capacity in bytes. Use half-open intervals throughout. A slice $S[w:r]$ starts at byte $w$ and stops just before byte $r$. Let $U$ be the pending portion of the buffer. Preserve three conditions after every successful operation.
+
+$$
+0\le r-w\le B
+$$
+
+$$
+C=S[0:w]
+$$
+
+$$
+U=S[w:r]
+$$
+
+Initially all sequences except the source are empty. Refill only when the pending slice is empty. A read increases $r$ by its actual count and leaves the destination unchanged. A write accepting $k$ bytes moves exactly that prefix of $k$ bytes from the pending slice to the destination, increasing $w$ by $k$. Both transitions preserve the three conditions. The short write above leaves $r-w=400{,}000$ bytes pending.
+
+At end of input with an empty pending slice, $w=r=L$ and the second condition proves exact equality. This proof is conditional on reaching that state. For a nonempty pending slice a write that returns zero makes no progress. The program needs an error path or a bounded retry policy. A permanent error must prevent publication of the incomplete file.
+
+### A proof that survives out-of-order writes
+
+Divide the input into disjoint ranges. Give each worker the same source and destination files and an exclusive range. Linux [`pread` and `pwrite`](https://man7.org/linux/man-pages/man2/pread.2.html) accept an explicit offset without moving the shared file position. Open the destination without `O_APPEND`, since on Linux that flag makes `pwrite` append even when given an offset. For each short transfer advance the corresponding position by the count actually transferred.
+
+Let $A$ be the set of destination offsets confirmed written so far. Start with an empty destination and $A=\varnothing$. When a write at offset $x$ succeeds for $k$ bytes taken from the same source interval, update the set by union.
+
+$$
+A'=A\cup[x,x+k)
+$$
+
+Every previously covered offset still matches because workers never write conflicting values. Each newly added offset matches by construction. Thus $C[i]=S[i]$ for every $i\in A$ after any order of completions. No write extends beyond the known length. Once $A=[0,L)$, all bytes are present and the length is exact. A zero-length input needs no writes.
+
+The final 500,000 bytes alone cover one fifth of the photograph. A second notification for that same range adds nothing to the union, even though a counter that blindly adds lengths would reach 40%. With fixed chunks a program can keep one completion bit per chunk, set only after all its bytes succeed. The sequential algorithm needs just a prefix length. Concurrency costs bookkeeping and extra buffers.
+
+Both proofs require stable input. Imagine a two-byte source that goes from `00` to `10` to `11`, with one character changed at each step. A worker reads the first character before either change and another reads the second after both. Their complete result `01` never existed in the source. A consistent copy needs a snapshot or coordination with writers. Keeping a file open preserves its identity while its contents can still change.
 
 ## Renaming a photograph while a viewer has it open
 
@@ -316,6 +414,6 @@ Even the first pair of matching previews in Figure 3.2 gave us limited evidence.
 
 A successful comparison still leaves a separate issue for someone planning to take the drive away. The operating system may be able to read back recent writes from working memory while the drive is still recording them. Systems provide ways to [request that pending changes reach storage](https://man7.org/linux/man-pages/man2/fsync.2.html). For the person at the laptop, the practical last step is to ask the system to eject the drive and wait for confirmation before unplugging it. That gives the system a chance to finish work on the file and the directory needed to find it.
 
-The path determines which file the system opens. The file system maps positions in that file to storage blocks. The copy program preserves the length and byte values by writing exactly what each read returned, in order. The destination file system can allocate entirely different blocks. A second computer that supports the drive’s file system and JPEG format can now read the copy and display the photograph.
+The three workers can finish in any order. The queue determines when the last one finishes. Range coverage determines whether all the bytes arrived. A stable source determines which version those bytes describe. Synchronization determines what can survive a crash. Each conclusion requires its own evidence, and the 2,500,000-byte length alone establishes only the extent of the destination.
 
 The copy program used a million bytes of memory repeatedly. While it runs, a music player may also be storing audio data in memory and an editor may need CPU time to process input. **Lesson 4** explains how the operating system allocates memory and processor time among running programs.

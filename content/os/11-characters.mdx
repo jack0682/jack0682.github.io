@@ -6,9 +6,9 @@ date: 2026-12-15
 summary: "Unicode assigns numbers to characters. UTF-8 represents those numbers with one to four bytes each. Learn to calculate file sizes and decode text when a read ends inside a character."
 ---
 
-A **character encoding** specifies how to represent text as bytes. When you save a plain text file, the editor encodes the text and writes the resulting bytes. When you open it, the operating system supplies the bytes and the editor **decodes** them to recover the text. With **UTF-8**, different characters can take different numbers of bytes. This affects both the size of the file and how the editor reads it.
+A label printer accepts four bytes of UTF-8 text. An editor reads the label file into a two-byte buffer. After the first read it displays A. After the second it should display a Korean syllable pronounced *bom* (spring). A version of the editor that decodes each buffer independently displays replacement characters instead. The file on disk is identical in both runs.
 
-For example, capital `A` takes one byte in UTF-8. The Korean syllable pronounced *bom* (spring), stored as a single precomposed character, takes three. With no extra bytes for a line ending or a file signature, `AA` takes **1 + 1 = 2 bytes**. Replacing the second A with that syllable gives **1 + 3 = 4 bytes**. Replacing both gives **3 + 3 = 6 bytes**. Each result still displays two characters.
+A **character encoding** specifies the correspondence between text and sequences of code units. In UTF-8 each unit is one byte. A capital A occupies one unit, and the precomposed syllable occupies three. With no line ending or signature, `AA` takes two bytes, A followed by the syllable takes four, and two copies of the syllable take six. The printer's capacity is measured in bytes. The editor's cursor moves through the displayed text. We need a precise way to relate those positions.
 
 <Figure
   src="/images/os/characters/tags.webp"
@@ -20,9 +20,9 @@ For example, capital `A` takes one byte in UTF-8. The Korean syllable pronounced
 
 In the figure, the right-hand label contains one Latin letter and one Hangul syllable. We will call that sequence **A + syllable**. The plus sign separates the two parts in the explanation. The file contains just the bytes `41 EB B4 84`. Writing the pronunciation as three Latin letters, `bom`, would produce different bytes.
 
-The four-byte file illustrates a problem that arises even when every byte is stored correctly. Suppose a program reads two bytes at a time. The first read returns `41 EB`. The editor can display A from `41`, but `EB` is only the first byte of the syllable. The decoder has to retain information from that read until the next two bytes, `B4 84`, arrive.
+The split occurs after `41 EB`. The byte `41` completes A, while `EB` begins a value that still needs two bytes. The following `B4 84` completes it. The storage used for `EB` can be overwritten as soon as the decoder has saved all the information it needs from that byte.
 
-In [Lesson 10](/os/bytes-and-data-size/) we located a grayscale sample by multiplying its index by the fixed sample size. Locating a character in UTF-8 requires knowing the lengths of the preceding encodings. We will derive those lengths from the bytes, then use the same rules to distinguish an incomplete read from a damaged file.
+In [Lesson 10](/os/bytes-and-data-size/) the remainder after dividing the raster byte count by a fixed sample width told us whether a sample was pending. No fixed divisor works here. We will derive the state needed to resume decoding, prove that the choice of read boundaries leaves the result unchanged, and identify why independently normalizing decoded pieces can still change a search result.
 
 ## Characters identify text and glyphs determine its appearance
 
@@ -130,6 +130,14 @@ The same reasoning gives 2,047 as the largest number in eleven bits and 65,535 a
 | U+10000 to U+10FFFF | 65,536 to 1,114,111 | 4 |
 
 The two tables answer different questions. The first gives space to put bits. The second tells us when we may use that space. Twenty-one positions could hold numbers all the way up to 2,097,151, so the shape of the four-byte form alone would accept too much. [RFC 3629, sections 3 and 4](https://www.rfc-editor.org/rfc/rfc3629) gives the construction and the exact restrictions on the bytes.
+
+### Proving that the representation is unique
+
+The leading patterns in the first table are disjoint. Once a legal first byte arrives, the decoder knows the length without consulting any later byte. Inside the sequence, every continuation starts with `10`. A valid complete encoding therefore cannot be a proper prefix of another single-scalar encoding. This is the **prefix-free** property. It fixes where to stop decoding one value.
+
+Uniqueness also requires a rule about values. Given a length, remove the fixed prefix bits from each byte and concatenate the remaining bits in order. This operation is reversible at that length because the width of every group is fixed. If two lengths were allowed for one value, leading zero groups could give the same result. For example, mechanically placing the bits of 65 into the two-byte template gives `C1 81`. The two-byte range begins at 128, so the candidate fails. The ranges assign exactly one length to each scalar, and the bit grouping assigns exactly one byte sequence of that length.
+
+As a cross-check, the inclusive range from zero to hexadecimal `10FFFF` has $17\cdot 2^{16}$ positions. The surrogate interval has $2^{11}$ positions. Subtracting it leaves $1{,}112{,}064$ scalar values. Later we will count the legal byte sequences independently and check whether the two counts agree.
 
 ## Encoding U+BD04 as EB B4 84 and decoding it again
 
@@ -287,6 +295,20 @@ $$
 
 At $s=256$ the worst case is 1,020 bytes, reached just before an indexed boundary if the preceding 255 scalars all need four bytes. At $k=600$ the tighter bound is 352. Halving the interval to 128 lowers the worst case to 508 but leaves the bound for 600 unchanged. Both intervals place the last entry at 512. Meanwhile a document of $N$ scalars needs $1+\lfloor N/s\rfloor$ regular entries, counting the one at zero. This is the memory cost of reducing the maximum scan, assuming a fixed number of bytes per entry.
 
+### Updating an index after an edit
+
+A flat table of absolute positions makes a lookup cheap. Replacing the first scalar with a longer one can require rewriting every subsequent entry. An alternative stores relative lengths in a balanced binary tree. Suppose its $P$ leaves hold consecutive, nonempty pieces of well-formed UTF-8, each containing at most $s$ scalars. Split pieces only at scalar boundaries. For each piece $X$, store a triple $w(X)$ giving its scalar count, byte count and UTF-16 unit count, in that order.
+
+$$
+w(XY)=w(X)+w(Y).
+$$
+
+Here $XY$ means concatenation and the plus sign adds corresponding components. The equality follows by splitting each of the two prefix sums at the join and counting the scalars on either side. Since addition is associative, changing the shape of the tree preserves the root's counts. Each internal node can store just the sum for its subtree.
+
+Split the ten-byte example after é. The left weights are $(2,3,2)$ and the right weights are $(2,7,3)$. To find boundary 3, compare 3 with the left scalar count 2. Move right, subtract 2 and carry forward 3 bytes and 2 units. Decoding one scalar in the right piece adds 3 bytes and 1 unit. The answer is byte 6 and unit 3. At an exact join the left subtree's totals already give the answer relative to that node.
+
+With tree height proportional to $\log_2 P$, a lookup visits $O(\log P)$ internal nodes and scans at most $4s$ bytes in a leaf. Here $O$ denotes an asymptotic upper bound up to constant factors. Replacing one leaf without splitting or merging requires recomputing only its weights and those on the path back to the root. This cost assumes fixed-size counters large enough for the totals and excludes copying a large insertion. Counting cursor steps with the same addition rule will fail as soon as one displayed cluster spans a join.
+
 ## Grapheme clusters, code points and normalization
 
 An **extended grapheme cluster** groups one or more code points into an approximation of a single character as perceived by a reader. An editor can use these groups as units of cursor movement and selection. A byte limit, a code point limit and a limit on the number of cursor steps can therefore give different answers for the same text.
@@ -338,7 +360,13 @@ This is why the conditions on the first measurement mattered. Even these two row
 
 A search program receives two chunks of text. The first ends in `65` and the second starts with `CC 81`. Both chunks end on valid UTF-8 boundaries. The first decodes to e and the second begins with a combining acute accent. Each piece on its own is already in NFC. If the search program normalizes each piece independently and joins the results, it still has `65 CC 81`. A query normalized to `C3 A9` will fail a direct byte comparison.
 
-The missed match follows from the order of operations. When the e and the accent are considered together, the accent can combine with the e. Normalization can therefore change something the first call had already processed. [Section 1.4 of Unicode Normalization Forms](https://www.unicode.org/reports/tr15/#Concatenation) describes the problem at a join. To make a streaming normalizer agree with one that sees the whole file, it must delay output that later input could change, or retain enough text to revise the join.
+Let $N$ be normalization to NFC on a sequence of scalars, $X$ the single letter e and $Y$ the combining accent. The byte comparison above establishes a counterexample to distributing normalization across concatenation.
+
+$$
+N(X)N(Y)\ne N(XY).
+$$
+
+In this case each of $X$ and $Y$ has one grapheme cluster in isolation, while $XY$ also has only one. A tree that sums two cluster counts would report two. The byte counts of the original UTF-8 pieces still add exactly. The difference lies in the information required at the join. For cluster counts, the editor must take the segmentation context into account. For NFC, it must delay or revise the suffix whose normalized form could change. [Unicode Normalization Forms, section 1.4](https://www.unicode.org/reports/tr15/#Concatenation) describes the effect of concatenating normalized strings.
 
 ### What the normalizer must retain
 
@@ -391,11 +419,11 @@ A file read transfers a specified maximum number of **bytes**. It can stop in th
 For a regular file, the [Linux read interface](https://man7.org/linux/man-pages/man2/read.2.html) starts at the current file offset and advances it by the number of bytes actually transferred. A successful call may deliver fewer bytes than requested. We will take a run in which the first two requests each deliver two bytes. No other operation moves the offset, and the file stays unchanged.
 
 <Figure
-  src="/images/os/characters/reads.webp"
-  alt="A strip of four bytes is torn between EB and B4, leaving 41 EB on the left and B4 84 on the right."
-  width={1942}
-  height={809}
-  caption={<><strong>Figure 11.7</strong> The first read ends after EB. Its leading bits specify a three-byte sequence, so the decoder must keep state until it receives B4 and 84 in the second read.</>}
+src="/images/os/characters/buffer.webp"
+  alt="Two snapshots of buffer slots 0 and 1. Read 1 stores 41 and EB. Read 2 overwrites them with B4 and 84."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 11.7</strong> Follow column 1. The second read replaces EB with 84 in the same memory slot. Before reusing the buffer, the decoder saves the payload 11 from EB and the requirement for two continuation bytes.</>}
 />
 
 The first call leaves `41 EB` in the buffer and advances the offset from 0 to 2. The decoder can deliver A immediately. It sees the prefix `1110` on the second byte and keeps the low four bits, `1011`. It has accumulated the number 11 so far and expects two continuations. At this point it has every reason to believe the text could be valid.
@@ -450,6 +478,19 @@ A four-byte sequence adds another factor of 64. Each choice of second payload no
 
 This accounts for every multibyte start in the [UTF-8 grammar in RFC 3629](https://www.rfc-editor.org/rfc/rfc3629#section-4). Bytes `00` through `7F` complete a scalar immediately when the decoder is ready for a new start. Of the remaining bytes, only the ones in the lead column can start a sequence. A decoder in this state rejects `80` through `C1` and `F5` through `FF`. In particular, `80` through `BF` make sense only when the decoder is waiting for a continuation.
 
+### Counting what the decoder accepts
+
+For a fixed lead byte, multiply the number of legal second bytes by 64 for each remaining ordinary continuation. For example, `E0` permits 32 choices at the second byte, and `ED` permits 32. The other fourteen three-byte leads each permit 64. We can now audit the table without enumerating the text of any language.
+
+| Length | Number of complete legal sequences | Count |
+| --- | --- | --- |
+| 1 | 128 ASCII values | 128 |
+| 2 | $30\cdot64$ | 1,920 |
+| 3 | $(32+14\cdot64+32)\cdot64$ | 61,440 |
+| 4 | $(48+3\cdot64+16)\cdot64^2$ | 1,048,576 |
+
+The sum is 1,112,064, exactly the scalar count. Counts alone would miss a decoder that rejected one legal sequence and admitted one illegal sequence in its place. The range derivation shows that every accepted value is a scalar in its shortest form. The uniqueness argument shows that distinct accepted sequences give distinct values. With those two facts established, equality of finite counts proves that every scalar is covered.
+
 ### Resetting the bounds at the correct time
 
 Trace the seedling one byte at a time. Before accepting a continuation the decoder compares the whole byte with the current bounds. After accepting it, the decoder subtracts 128 to get the six-bit payload, multiplies the previous partial value by 64 and adds that payload.
@@ -503,6 +544,30 @@ The placement of replacement characters depends on which prefixes could have bee
 
 A viewer cannot reconstruct an error count by counting U+FFFD in its output. To report damage accurately it must keep the error records separately. A strict importer can instead stop on the first error and give the start and detection positions. For either policy, changing the read size must preserve the result. A split after `EB B4` causes a temporary wait. Only a confirmed end of input or the next byte resolves it.
 
+### Proving independence from read boundaries
+
+Fix the replacement policy above and assume output storage can grow. Represent decoder state by $q=(a,m,\ell,u,p,i)$. The accumulator $a$ holds the payload bits accepted so far, $m$ counts missing continuations, and $\ell$ and $u$ are the inclusive bounds on the next continuation byte. The starting offset $p$ of a pending sequence and the next input offset $i$ let us report errors in file coordinates. When $m=0$, the decoder is ready for a lead and ignores $p$.
+
+Let $F(q,X)$ process a finite byte string $X$ from state $q$ **without** signaling end of input. It returns a new state and a sequence of output events, including any errors with their offsets. Let $X$ and $Y$ be two consecutive chunks. Denote intermediate and final states by $q_1$ and $q_2$, and the two event sequences by $E_1$ and $E_2$.
+
+$$
+F(q,X)=(q_1,E_1)
+$$
+
+$$
+F(q_1,Y)=(q_2,E_2)
+$$
+
+The property we need is
+
+$$
+F(q,XY)=(q_2,E_1E_2).
+$$
+
+Here juxtaposition joins strings or event sequences in order. To prove the equality, start with empty $Y$. Processing zero bytes leaves $q_1$ unchanged and emits nothing. Assume the equality holds for some suffix $Y$ and append one byte. Both executions now have the same state and the same next byte. The range check, accumulator update and emitted events are therefore identical. If a continuation fails, both executions report the same pending prefix, reset and reconsider the byte in the ready state. That reconsideration consumes the byte, either as a new start or as an error, so this step terminates. Induction covers every finite suffix and repeated application covers any partition into reads.
+
+End of input is a separate operation applied once to $q_2$. It reports a truncated prefix when $m>0$. Finalizing after each chunk breaks the premise of the proof. On `41 EB` it would emit A and a replacement. Starting over on `B4 84` would produce two more replacements. Carrying state across the same split produces A and U+BD04 with no errors. The four-byte label has three interior gaps and therefore $2^3=8$ possible partitions into nonempty reads. The proof covers all eight, including four one-byte reads.
+
 ## Enforcing byte limits without splitting text
 
 A four-byte UTF-8 identifier field can store `41 EB B4 84` exactly if all four bytes are available for text. Appending one more A produces `41 EB B4 84 41`. The editor shows three grapheme clusters, but the field needs 1 + 3 + 1 = 5 bytes.
@@ -533,8 +598,10 @@ A converter can also consume all ten bytes and keep the decoded seedling in its 
 
 ## File offsets and positions in a memory buffer
 
-A **file offset** identifies a position in the file. A **buffer index** identifies a position in memory relative to the start of the buffer. The same buffer index can receive data from different file offsets on successive calls. In the four-byte example, the first read copies `41` from file offset 0 to buffer index 0. The next read copies `B4` from file offset 2 to buffer index 0. The file still begins with `41`.
+After processing the first two bytes of the label, the next **file offset** is 2. The next read writes at **buffer index** 0. The decoder has accepted two bytes, completed one scalar and retained a prefix beginning at offset 1. Those four numbers describe different aspects of the same execution.
 
-The operating system advances the file offset by the byte count returned from each read. The program decides where to store those bytes and when it can reuse the buffer. The text decoder keeps the partial Unicode value separately, so overwriting the buffer does not discard the information needed to finish the syllable.
+For a read beginning at file offset $f$ that places $n$ bytes starting at buffer index zero, buffer index $j$ corresponds to file offset $f+j$ only for $0\le j<n$. A short read into a reused buffer can leave an entirely plausible old byte in the next slot. Suppose the second call supplies just `B4`. Slot 1 still contains `EB` from the first call. Passing the buffer capacity instead of the returned count would feed that stale lead to a decoder expecting `84`. The decoder would correctly report an error in a byte sequence that never appeared in the file.
+
+The proof above assumes that the chunks concatenate to the source byte string, in order and exactly once. Using the returned count establishes which part of the buffer belongs to that string. Retaining state preserves the unfinished scalar. Finalizing once distinguishes a short delivery from a truncated encoding. These are the conditions under which the editor can treat buffer size as a performance choice.
 
 In Lesson 12 we will keep the values deliberately simple. Two places in memory, numbered 20 and 21, both contain 7. A single operation changes one of them to 8. Following that small change will give us a precise meaning for a memory **address**, and a way to describe where the bytes of a buffer live.

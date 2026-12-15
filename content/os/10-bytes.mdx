@@ -6,9 +6,11 @@ date: 2026-12-15
 summary: "A byte contains eight bits. Calculate how many bytes an image needs, including padding and a file header, and use read counts to locate the first missing pixel in a truncated file."
 ---
 
-A **byte** is a group of eight bits. A file's **size** is the number of bytes it contains. When a program reads a file, the operating system reports how many bytes it transferred. To tell whether those bytes contain a complete image, the program has to calculate how many bytes the image format requires.
+An image viewer requests 1,024 bytes from a regular file. The operating system returns all 1,024. The viewer has enough storage for every pixel of a 32 by 32 grayscale image. Yet its input ends partway through the last row, at column 19 counting from zero.
 
-Consider a grayscale image with 32 rows of 32 pixels each. A **pixel** is one position in the image grid. If the file stores one byte of brightness information per pixel, the image data takes 32 × 32 × 1 = **1,024 bytes**. A 13-byte description of the image at the beginning of the file brings the total to **1,037 bytes**. A copy that stops at byte count 1,024 will be missing the last 13 pixels. We will calculate where those pixels belong and how a program detects the loss.
+The file begins with a 13-byte header. Each **byte** holds eight bits, and each **pixel** in this particular raster occupies one byte. Subtract the header and the viewer has 1,011 pixels. Divide by 32 and the quotient is 31 complete rows, with 19 pixels left over. The viewer can identify the next pixel precisely. It still needs evidence from a subsequent read to decide whether any data is missing from the file.
+
+Three separate claims are involved. The parsed dimensions must imply a representable size. The mapping from a pixel coordinate to memory must stay inside the allocated object and preserve distinct samples. Finally, the input delivered so far must cover every sample the viewer declares complete. We will derive a test for each claim and examine failures that pass the other two.
 
 <Figure
   src="/images/os/bytes/mountain.webp"
@@ -18,9 +20,9 @@ Consider a grayscale image with 32 rows of 32 pixels each. A **pixel** is one po
   caption={<><strong>Figure 10.1</strong> The two grids have the same dimensions. One bit per pixel suffices for black and white on the left. The distinct gray levels in the reflection on the right require more values per pixel.</>}
 />
 
-The calculation depends on three properties of the representation. The **dimensions** determine the number of pixels. The **bit depth** tells us how many bits represent each sample, such as a gray level. The **layout** specifies how to group the samples into bytes and where to store additional information such as the dimensions.
+Start with the two renditions of the mountain. Fixing the grid fixes the number of positions. The number of distinct brightness values determines a lower bound on the **bit depth**, the bits assigned to each sample in a fixed-width code. The **layout** determines which bits occupy the same byte and which positions go unused.
 
-We will vary one property at a time. First we will keep the grid fixed and change the number of gray levels. Later we will increase the width by one pixel to see why two formats storing the same image can require different numbers of bytes.
+We will distinguish four quantities throughout the calculation. A count measures how many objects exist. An index selects one of those objects. A byte offset measures distance from a specified origin. A length measures the extent of an interval. Confusing a count with its largest valid index costs one position. Confusing the start of the file with the start of the raster costs thirteen here.
 
 ## Bit depth determines the number of gray levels
 
@@ -166,7 +168,16 @@ The decoder can decide whether the product fits **without forming it**. Suppose 
 
 For the second row of the table, 234 × 256 = 59,904. The next row would take the total to 60,160. A height of 234 passes and a height of 235 fails. Converting to three bytes per pixel gives the last row of the table. We must check the layout we actually intend to allocate. The same 256 by 100 picture fits as grayscale and exceeds the budget as RGB.
 
-Here is the complete order for a tightly packed output made of whole bytes. Take the smaller of the memory budget and the largest count we can represent as the limit. First check that the width fits within that limit divided by the positive bytes per pixel. Only then multiply to obtain the row size. Apply the same test to height using that row size. If the header must also occupy this allocation, check that it fits and subtract its length from the limit **before** either test.
+### Proving that an intermediate product fits
+
+Let $M$ be the smaller of the available byte budget and the largest representable byte count. For positive integer $v$ and nonnegative integer $u$, write $M=qv+r$ with $0\le r<v$. There are exactly $q$ complete groups of size $v$ in the budget. If $u\le q$, then $uv\le qv\le M$. If $u\ge q+1$, even the smallest such product exceeds $M$ by at least $v-r$. This proves the test in both directions.
+
+$$
+uv\le M\quad\Longleftrightarrow\quad
+u\le\left\lfloor M/v\right\rfloor .
+$$
+
+The right side can be evaluated in the count type before forming the product. Reject zero or negative dimensions in this format before any division or conversion to unsigned counts. Reserve the header first if it shares the allocation, checking that it fits before subtracting. Test width against the remaining limit divided by bytes per pixel, compute the row length, then test height against the limit divided by that length. Each multiplication now has its own proof that its operands and result fit.
 
 There is a practical reason for keeping the factors separate. On Linux, [the allocation interfaces](https://man7.org/linux/man-pages/man3/malloc.3.html) include `calloc`, which receives a count and an element size and checks their product for overflow. A call to `malloc` receives a single size. If the decoder has already reduced 65,536 to zero, a function receiving that zero cannot reconstruct the lost bit. Even a correctly computed request can fail if memory is unavailable. The decoder must check the allocation result before storing samples.
 
@@ -249,19 +260,49 @@ Applying the same mask again leaves 113 unchanged. Adding 32 again would give 14
 
 The final column exposes a separate check. Column 32 occupies the top bit of byte 14 in row 2. Column 33 would select another bit in that same byte. Its byte offset is within the allocation, yet it refers to padding. A decoder must test the column against the width and the row against the height before translating either to an offset. For the same reason, the last byte of a row could be `10000000` or `11111111` and describe the same black pixel. Comparing entire rasters byte for byte can report a difference that will never appear on screen.
 
-## Decimal and binary size units, kB and KiB
+### When two pixel updates share one byte
 
-A **kibibyte** (KiB) contains 1,024 bytes. A **kilobyte** (kB) contains 1,000 bytes. The 32 × 32 grayscale raster occupies exactly 1 KiB, which exceeds 1 kB by 24 bytes.
+The identity $(v\mathbin{\lor}m)\mathbin{\lor}m=v\mathbin{\lor}m$ says that repeating a set operation has no further effect. Here $v$ is the old byte, $m$ a one-bit mask and $\lor$ bitwise OR. This identity alone gives no guarantee about concurrent execution.
+
+Suppose two workers each load the same byte with value 81. One sets mask 32 and computes 113. The other sets mask 8 and computes 89. In a model with individually atomic loads and stores, the two loads can both precede either store. The final byte is then 113 or 89, although applying both masks gives 121. Distinct columns can occupy one shared update unit. A lock covering the whole read–modify–write, an atomic fetch-and-OR on a suitable object, or exclusive ownership of each output byte removes that interleaving. Dividing a row at an arbitrary pixel boundary need not give exclusive ownership.
+
+## Bounding a raster with a separate row stride
+
+A decoder can read tightly packed samples from a file and place them in a larger memory buffer. Let $W$ and $H$ be positive counts of columns and rows. Each pixel occupies $b$ consecutive bytes, with $b$ a positive integer. Write $R=Wb$ for the number of active bytes per row. The stride $S$ is the distance in bytes from the start of one row to the start of the next. For this model rows advance toward larger addresses, so $S>0$. The first row begins at byte offset $O\ge 0$ inside a buffer of length $L$.
 
 <Figure
-  src="/images/os/bytes/units.webp"
-  alt="Two measuring tapes with breaks in the middle end at 1,000 B for 1 kB and 1,024 B for 1 KiB."
-  width={1942}
-  height={809}
-  caption={<><strong>Figure 10.6</strong> Read the end labels. The extra 24 bytes in a kibibyte would hold three quarters of one 32-byte row.</>}
+  src="/images/os/bytes/stride.webp"
+  alt="The upper strip holds A B C D E F in six cells. The lower strip inserts one hatched cell between C and D, shifting the last three pixels right by one byte."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 10.6</strong> Each strip stores two rows of three one-byte pixels. Count from zero at A. With stride 3, D occupies byte 3. With stride 4, byte 3 is padding and D occupies byte 4. The lower strip ends at F because no subsequent row needs alignment.</>}
 />
 
-The two numbers come from counting in familiar steps. Start with one and multiply by ten three times. We pass 10 and 100 on the way to 1,000. Start with one and double it ten times. The list runs through 2, 4, 8, 16, 32, 64, 128, 256, 512 and 1,024. The final two steps pick up where our table of shades left off. A ten-bit position number would give us exactly enough patterns to name each byte in our 1 KiB raster.
+For a valid row $y$ and column $x$, both numbered from zero, the first byte of the pixel is at $a(y,x)=O+yS+xb$. Its bytes occupy the half-open interval $[a(y,x),a(y,x)+b)$. A half-open interval includes its left endpoint and excludes its right one. The last pixel in row $y$ therefore ends just before $O+yS+Wb$.
+
+Two independent properties follow by looking at endpoints. First, when $H\ge 2$, adjacent rows are disjoint exactly when $S\ge R$. A shorter stride makes the next row begin before the previous row ends. A sufficient stride separates adjacent rows and therefore every pair in their increasing order. Second, the largest exclusive endpoint occurs in the last row. Containment of every active byte is equivalent to
+
+$$
+O+(H-1)S+R\le L.
+$$
+
+In Figure 10.6 the lower strip has $O=0$, $H=2$, $S=4$, $R=3$. Seven bytes suffice to access every pixel. An interface that requires storage for the final row's padding as well needs eight. Conversely, with stride 2 and a six-byte allocation, the last endpoint is only 5. The bounds test passes, yet C and D both occupy offset 2. A write to either pixel changes the other.
+
+### Evaluating the bound in a finite integer type
+
+Assume $R$ has passed the product check and all input counts fit the chosen type. Check $O\le L$, then $R\le L-O$. These comparisons guarantee that the remaining space $T=L-O-R$ can be computed without unsigned wraparound. The last row is $H-1$ strides beyond the first. Apply the division test to those strides.
+
+$$
+H-1\le \left\lfloor T/S\right\rfloor .
+$$
+
+This order never evaluates the potentially overflowing last endpoint before establishing the bound. For one row the left side is zero, so the stride has no effect on containment. An empty image would require a separate convention before subtracting one. A bottom-up view with a negative stride would require bounding the smallest start separately. These cases explain why the sign and dimension assumptions are part of the derivation.
+
+## Decimal and binary size units, kB and KiB
+
+A **kibibyte** (KiB) contains 1,024 bytes. A **kilobyte** (kB) contains 1,000 bytes. The original tightly packed 32 × 32 raster occupies exactly 1 KiB. The 24-byte difference between the units is three quarters of one row.
+
+There are $2^{10}=1024$ possible ten-bit indices, exactly enough to select a byte in that raster. The length 1,024 itself requires eleven unsigned bits. This distinction also appears in the coordinates.
 
 A quick way to see that connection is to give the row five bits and the column five bits. Five bits can name one of 32 things. Let the rows and columns each run from 0 through 31. Put the five row bits on the left and the five column bits on the right. Each step down one row advances 32 positions in the file's picture data, because the lowest place in the row part has weight 32. Moving right by one column advances one position.
 
@@ -378,7 +419,11 @@ After either successful transfer, the first `done` bytes of the buffer must equa
 
 On the truncated copy the second call returns zero, leaving `done` at 19. A loop that merely adds zero and asks again would repeat forever on this unchanged file. The previewer can instead report that the first missing pixel is in column 19. A return of −1 indicates an error in this interface and must be handled before adding anything to the count. On the complete file, once `done` reaches 32, the row is ready. No additional read is needed to prove that this row exists.
 
-The unchanged-file assumption matters. A positioned read isolates the choice of offset. If a writer changes the file in place between calls, the first 19 bytes may come from one version and the last 13 from another. A previewer that requires one consistent version needs a separate agreement with the writer. One such agreement is to finish a new file separately, replace the name and leave previously opened versions untouched, as in the document example in [Lesson 7](/os/a-document-from-key-to-disk/).
+### A complete transfer can combine two versions
+
+Let version A contain a row of 32 zeros and version B a row of 32 ones. Suppose an in-place update finishes entirely between the two reads. The previewer obtains 19 zeros followed by 13 ones. Every requested offset was read exactly once. Both versions have the same length. The combined result equals neither version, even if the writer updated the first byte first so that the combined result never existed at any instant.
+
+The prefix argument for `done` proves how much of the destination was filled. To conclude that the prefix belongs to one version we also assumed that the source stayed fixed. Positioned reads preserve the caller's choice of file offset across other reads. A consistent snapshot requires a separate guarantee, such as publishing a finished replacement under the pathname while leaving every already opened version unchanged, as in [Lesson 7](/os/a-document-from-key-to-disk/).
 
 ### Thirteen zero bytes and a short file
 
@@ -440,7 +485,15 @@ $$
 
 Here $n_k$ counts finished samples, and $r_k$ counts bytes already received for the next one. A boundary is clean exactly when the remainder is zero. For $B=512$, $h=13$ and $s=2$, an even number minus an odd number is always odd. Every interior boundary leaves one byte pending.
 
-Now choose $B=511$. At the first boundary, $511-13=498$ gives 249 complete samples. At the second, $1022-13=1009$ gives 504 complete samples and one pending byte. The remainder alternates because each new delivery has odd length. If the decoder instead consumes the 13-byte header separately, then starts full 512-byte reads at the raster, every such read contains 256 complete samples. A short read can still break that alignment. In that case replace $kB$ by the actual cumulative byte count, including the header.
+### Predicting every split from a congruence
+
+The recurrence for the pending count is $r_{k+1}=(r_k+B)\bmod s$. The remainder operator returns the unique integer from zero through $s-1$. A clean boundary solves $kB\equiv h\pmod{s}$, meaning that $kB-h$ is a multiple of $s$. Write $g=\gcd(B,s)$ for the greatest common divisor. Since $g$ divides both $kB$ and every multiple of $s$, it must divide $h$ for a solution to exist.
+
+To see why that condition also suffices, write $B=gB'$ and $s=gs'$. When $h=gh'$ for an integer $h'$, the equation reduces to $kB'\equiv h'\pmod{s'}$. The integers $B'$ and $s'$ have no common factor greater than one. Consider the $s'$ candidate values of $k$ from zero through $s'-1$. If two candidates gave the same remainder, $s'$ would divide their difference times $B'$. Coprimality forces $s'$ to divide the difference itself. Two distinct candidates in that range are too close for this to happen. All $s'$ remainders appear once, including the remainder of $h'$.
+
+Thus the period in full reads is $s/g$. If $g$ divides the header length there is exactly one clean boundary per period in the extended sequence. Only the part of that sequence inside the actual raster matters. With $B=512$, $s=2$ and $h=13$, the divisor is 2 and no boundary is clean. With $B=511$ the divisor is 1. After 498 raster bytes the first boundary is clean, and after 1,009 the second leaves one byte pending. This repeats every two full reads.
+
+Reading the entire header separately resets the origin for the raster to zero. Full 512-byte reads then contain 256 complete samples. A short read can change the phase. For two-byte samples, a 510-byte read preserves the current remainder, while a 511-byte read flips it. A decoder therefore uses the actual cumulative count in place of $kB$. This result concerns positions in a byte stream. Whether a processor can load a multibyte value at a given memory address depends separately on [the target's alignment requirements](https://docs.kernel.org/core-api/unaligned-memory-access.html).
 
 ## Interpreting the same byte as a pixel or a character
 
@@ -456,6 +509,6 @@ The bit pattern `01000001` has unsigned value 64 + 1 = 65. In the raster of our 
 
 Place that same byte alone in a file that an editor opens as [UTF-8 text](https://www.rfc-editor.org/rfc/rfc3629). The editor displays a capital **A**. All eight positions have kept their values. The editor has a rule that associates this pattern with a particular letter. A picture reader expecting a whole PGM file would fail immediately because it cannot find the opening `P5`. Even our gray square made sense only once we had reached the part of the picture where a sample belonged.
 
-We can now give three useful answers about that square. It takes eight bits to store. Its unsigned value is 65. What it represents depends on the rule used where it appears. Each answer came from a different piece of evidence. We counted positions, added their weights, then consulted the format.
+Return to the viewer at the beginning. Its dimensions justify 1,024 bytes of tightly packed output. The stride and allocation checks establish that every destination pixel has its own storage. The first 1,024 input bytes establish only 1,011 complete samples. A subsequent end-of-file result on the unchanged file establishes truncation. Even a successful final transfer leaves one question open if the source can change during the read. Each conclusion depends on a different observation or assumption.
 
 [Lesson 11](/os/characters-and-encodings/) explains how a character encoding maps text to bytes, and why two documents with the same number of letters can require different amounts of space.
