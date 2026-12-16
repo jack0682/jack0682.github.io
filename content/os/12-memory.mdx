@@ -1,0 +1,406 @@
+---
+title: "Memory and Addresses"
+slug: memory-and-addresses
+lessonNumber: 12
+date: 2026-12-16
+summary: "Trace a byte from a CPU register into RAM. Derive an overflow-safe range check, prove when writes commute, and predict how aliases, overlap and short reads change a buffer."
+---
+
+**Main memory** holds the instructions and data a processor uses while a program runs. In a byte-addressed system a **memory address** identifies a byte position within an address space. A **value** describes the bits stored there, and a **length** says how many consecutive bytes an operation requests. Keeping those three quantities separate lets us predict exactly which bytes a store can change, prove when two writes can exchange places, and decide whether a request fits before computing its last address.
+
+Assume addresses 20 and 21 both contain the number 7. A processor stores 8 at address 20. A subsequent read from 21 returns 7. A second register also holds the address 20. A read through that register returns 8, even though the store left the register itself untouched. These predictions depend on two facts about the system. Addresses 20 and 21 select distinct storage, and both uses of 20 select the same storage throughout the operation. We will derive the predictions and then relax each assumption.
+
+[Lesson 11](/os/characters-and-encodings/) ended with a decoder reusing two bytes of memory. The first pair of hexadecimal bytes was `41 EB` and the next was `B4 84`. The decoder needed information from `EB` after the editor had overwritten its buffer. By the end of this lesson we can specify exactly what the editor must preserve, which checks it can perform using arithmetic alone, and which facts it can learn only from the result of a transfer.
+
+## Byte addresses and the state of RAM
+
+A processor can request a particular byte of ordinary random-access memory (RAM) by specifying its position. It need not issue reads for all the lower addresses first. We will model the values that successful instructions observe. The model deliberately omits how many bits a memory device transfers internally and how long a particular access takes. A store that changes one observable byte gives us no measurement of traffic at the memory controller.
+
+<Figure
+  src="/images/os/memory/ram.webp"
+  alt="A RAM module above two byte positions numbered 20 and 21, each containing 7."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 12.1</strong> Each number above a cell identifies a position. The two equal values below give no information about which chips implement those positions.</>}
+/>
+
+An **address space** is the set of positions an addressing scheme can name. Take a positive integer $w$ measured in bits per address. Each bit has two choices, independent of the others, so the number of address patterns is $N=2^w$. Number them consecutively from zero. Write $U=N-1$ for the greatest address. Denote the set of addresses by $A$ and the set of possible eight-bit byte values by $B$. The braces list permissible integers, including both endpoints.
+
+$$
+A=\{0,\ldots,U\}
+$$
+
+$$
+B=\{0,\ldots,255\}
+$$
+
+With $w=8$ both sets contain the same numbers. Their roles still differ. Reading address 20 can return 7, and a program can use that 7 as an address for another load. The first load alone tells us nothing about the contents of address 7. With $w=32$, one byte can still hold just 256 distinct patterns while the address space has $2^{32}$ positions. At one byte per position that gives $4\,294\,967\,296$ bytes, or 4 GiB of addressable space. The calculation counts names. It cannot establish how much RAM the machine has installed.
+
+For the first model, make every address usable for ordinary reads and writes. Give each address its own storage. Let $t$ count completed operations starting at zero. A memory state $M_t$ is a function from addresses to byte values. The arrow specifies the input and output sets.
+
+$$
+M_t:A\longrightarrow B
+$$
+
+Fixing $t$ gives a snapshot. For example $M_0(20)=M_0(21)=7$ specifies two entries of the initial snapshot. It places no constraint on the other entries. Even in our small 256-byte model, 254 entries remain free. There are $256^{254}$ possible initial states consistent with those two observations, since each free position can hold any of 256 values. We want a prediction that holds for every one of those states.
+
+This model also assumes sequential execution, stable addressing, and no other writer. We exclude memory-mapped devices. The [RISC-V specification, Memory section](https://docs.riscv.org/reference/isa/v20240411/unpriv/intro.html) explicitly allows vacant address ranges, main memory and device regions in the same address space. Reading a device can have side effects. A function that returns a byte while leaving all state unchanged would miss those effects. Later we will allow missing mappings and more than one name for a storage location.
+
+## Loads, stores and the bytes that stay unchanged
+
+A **load** copies information from memory into a processor register. A **store** uses a register value to update memory. We first define their effects on one byte. Let $a$ be an address, $v$ a byte to store, and $x$ any address we choose to inspect after the operation. Write $M$ for the state immediately before the operation and $M'$ for the state immediately after it.
+
+A one-byte read returns $M(a)$ and leaves $M'=M$. A one-byte write at $a$ has two obligations. It must install $v$ at the destination and preserve the value at every other address. The following equation specifies both obligations for a successful write.
+
+$$
+M'(x)=
+\begin{cases}
+v & x=a,\\
+M(x) & x\ne a.
+\end{cases}
+$$
+
+For $a=20$ and $v=8$, substitute $x=20$ into the first branch to obtain 8. Substitute $x=21$ into the second branch to obtain $M(21)=7$. The second branch is a **frame condition**. It specifies everything the operation must leave unchanged. A specification that said only $M'(20)=8$ would also allow a faulty implementation that zeroed all the remaining bytes. That implementation fails the frame condition at 21.
+
+<Figure
+  src="/images/os/memory/store.webp"
+  alt="Address 20 changes from 7 to 8 while address 21 contains 7 in both rows."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 12.2</strong> Read down each column to test the store. The left column checks the new value and the right checks preservation of a neighboring byte.</>}
+/>
+
+A load followed by a store also distinguishes a copied value from a second reference. Let registers `p` and `q` both contain the number 20 and register `r` contain 21. A load through `p` first places the byte 7 into a separate register `old`. Next, store 8 through `q`. Now `old` still contains 7. A fresh load through `p` consults the new memory state and returns 8. A fresh load through `r` still returns 7. Two references that select the same storage are **aliases**. The saved byte in `old` is an independent copy.
+
+### An instruction trace on RV32I
+
+The [RV32I load and store instructions](https://docs.riscv.org/reference/isa/v20240411/unpriv/rv32.html) make the roles of these quantities explicit. RV32I is the base RISC-V integer instruction set with 32-bit integer registers. Suppose the execution environment lets this program read and write ordinary RAM at the small addresses in the example. This is an assumption about the example's memory map. A process on a general-purpose OS cannot infer permission to access address 20 from the instruction encoding.
+
+Use `x5` as a base register containing 16, `x6` as a data register containing hexadecimal `0x00000108` and `x7` as another base register containing 20. The letter `x` in a register name denotes an integer register. A prefix `0x` marks a hexadecimal integer. For each instruction below, the number outside parentheses is a displacement in bytes, and the register inside supplies the base address.
+
+```asm
+lbu x8, 4(x5)
+sb  x6, 4(x5)
+lbu x9, 0(x7)
+lbu x10, 5(x5)
+```
+
+The processor sign-extends the 12-bit displacement to the register width, preserving its signed integer value, and adds it to the base. The low 32 bits of that sum give the **effective address**. Here the displacement 4 is positive. The first `lbu`, or load byte unsigned, reads address $16+4=20$ and fills the upper 24 bits of `x8` with zeros. The register now contains `0x00000007`.
+
+The `sb`, or store byte, computes exactly the same address. It takes only the least significant eight bits of `x6`. In decimal the register contains $1\cdot256+8=264$. Discarding whole multiples of 256 leaves 8. This is the byte that reaches address 20. Memory at 21 keeps 7 even though the next higher byte of `x6` is 1. The store mnemonic specifies the access width. In RV32I, `sb`, `sh` and `sw` all have 32-bit instruction encodings, but they write the low one, two and four bytes of the source register respectively.
+
+The third instruction computes $20+0=20$ using a different register and obtains 8 in `x9`. The fourth computes $16+5=21$ and obtains 7 in `x10`. Neither instruction modifies `x8`. Changing just the first displacement to 5 would make the first load read a different location but produce the same 7. An execution log containing only the returned values would lose that distinction.
+
+A signed byte load, `lb`, gives the same result as `lbu` for 7 or 8. Replace the stored byte with hexadecimal `EB`, whose unsigned value is $14\cdot16+11=235$. Its high bit is one. Signed extension copies that bit into all 24 new positions, producing `0xFFFFFFEB`, which represents $235-256=-21$ in two's complement. Unsigned extension produces `0x000000EB`, or 235. The memory snapshot is identical for both loads. Their rules for constructing the register result differ.
+
+
+## Multi-byte loads, byte order and alignment
+
+A multi-byte read selects an ordered sequence of bytes. Interpreting that sequence as an integer requires one more rule, **byte order**, which assigns a numerical weight to each position. We can specify the selection once and use it with either byte order.
+
+Let $n$ be a nonnegative integer length in bytes. For now assume the entire request fits. The half-open interval $[a,a+n)$ includes the starting address $a$ and excludes the end $a+n$. For a read of length $n$, call the result $R$ and index it by the integer byte offset $i$ from the start. Square brackets on a sequence select a single element, counting from zero.
+
+$$
+R[i]=M(a+i),\quad 0\le i<n
+$$
+
+For a two-byte read at 20 immediately after the store, the offsets are 0 and 1. We get $R[0]=8$ and $R[1]=7$. Address 22 is the first excluded position. This convention makes adjacent ranges easy to combine. Split a read after $k$ bytes, where $0\le k\le n$. The first part uses offsets below $k$. Offset $j$ in the remaining part selects address $(a+k)+j=a+(k+j)$. As $j$ runs from zero through $n-k-1$, this supplies each missing offset exactly once. If either part is empty we need no address calculation for it. The combined result equals one read of the original range **provided the bytes come from the same snapshot**.
+
+Consider two states with pairs $(8,7)$ and $(9,6)$. Suppose a single indivisible update replaces the first pair with the second between two one-byte reads. Reading 20 first and 21 second yields $(8,6)$. Neither state contained that pair. The split preserved the set of addresses while changing the possible observations. We will use this distinction again when comparing copies.
+
+### Unsigned integer reconstruction
+
+Each additional group of eight bits moves a digit one place in base $2^8=256$. A byte occupying place $i$ therefore contributes its value times $256^i$. In little-endian order (LE), the lowest address holds the least significant byte, so the place number is the offset itself. In big-endian order (BE), the first byte occupies the highest place and each subsequent byte moves down one place. For a positive length $n$, let $V_{\rm LE}$ and $V_{\rm BE}$ denote the corresponding dimensionless unsigned integers. The sum adds one contribution per byte.
+
+$$
+V_{\rm LE}=\sum_{i=0}^{n-1} R[i]\,256^i
+$$
+
+$$
+V_{\rm BE}=\sum_{i=0}^{n-1} R[i]\,256^{n-1-i}
+$$
+
+In both cases the largest integer is $256^n-1$. To see why, set each digit to 255. The term $255\cdot256^i$ equals $256^{i+1}-256^i$. Summing over all places cancels each intermediate power once, leaving the highest power minus one. Thus two bytes suffice for 0 through 65,535 inclusive.
+
+With the bytes fixed at `08 07`, LE gives $8+7\cdot256=1800$, or `0x0708`. BE gives $8\cdot256+7=2055$, or `0x0807`. Now fix the **integer** at 1800 and compute the two possible layouts. Division by 256 yields quotient 7 and remainder 8. The remainder supplies the low byte, the quotient the high byte. Which one occupies 20 depends on the chosen convention.
+
+<Figure
+  src="/images/os/memory/order.webp"
+  alt="LE places 08 then 07 at addresses 20 and 21. BE places 07 then 08."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 12.3</strong> Both rows encode 1800. The shaded low byte contributes 8 in either layout, but a load of one byte at address 20 distinguishes them.</>}
+/>
+
+For a one-byte read both exponents are zero, so both conventions produce the same result. A two-byte test with both values equal to 7 also gives the same result, $7\cdot257=1799$. That test cannot distinguish the two implementations. The one-byte store of 8 makes the byte order observable in a subsequent halfword load.
+
+### Address alignment and the unit of observation
+
+A naturally aligned access of width $s$ bytes begins at a multiple of $s$. Here $s$ is a positive integer, and $a\bmod s$ is the remainder after dividing the starting byte address by the width. A remainder of zero means that the access fits in one aligned group of that width. With a nonzero remainder $r$, only $s-r$ bytes remain in the first group and the remaining $r$ bytes fall in the next one. These groups describe arithmetic boundaries. Their size need not equal a hardware transfer size.
+
+Under the [RV32I load and store rules](https://docs.riscv.org/reference/isa/v20240411/unpriv/rv32.html), `lhu` loads a two-byte halfword and zero-extends it. In our little-endian example `lhu x11, 4(x5)` starts at 20 and returns 1800. Change the displacement to 5 and suppose byte 22 contains 1. The requested positions 21 and 22 now cross the boundary between the aligned pairs 20–21 and 22–23. If the access succeeds, its result is $7+1\cdot256=263$.
+
+The execution environment determines the handling of a misaligned access. It can complete successfully or raise an exception. RV32I guarantees atomicity for naturally aligned loads and stores of these widths. A successful misaligned access can lack that guarantee. This is precisely where the earlier two-snapshot calculation matters. An implementation allowed to expose separate pieces could produce a mixed result under a concurrent update. Even two individually atomic byte loads give no guarantee that the pair came from one instant.
+
+## Range checks with finite-width arithmetic
+
+A linear buffer request must stay inside its permitted interval. The test must work even when the first excluded position cannot be represented as an address. We first derive a condition for the whole address space and then restrict it to a particular allocation.
+
+For $n>0$, offset zero selects $a$ and each successive offset increases the address by one. Because this sequence is increasing in mathematical integers, checking its greatest element suffices once the start is valid. The last offset is $n-1$. Subtract $a$ from both sides of the upper bound to obtain an equivalent comparison.
+
+$$
+a+(n-1)\le U
+$$
+
+$$
+n-1\le U-a
+$$
+
+The left side of the second test counts the steps after the first byte. The right side counts the steps available before the greatest address. Both have units of byte offsets. When $0\le a\le U$ and $n>0$, both subtractions have nonnegative results. Compare them in a type wide enough for both operands. Keep the original length until it has been checked. Narrowing a large request first can turn it into a small one.
+
+Take $w=8$, so $U=255$. At $a=254$ there is room for one more step. Two bytes fit exactly because $2-1=1$. Three bytes fail because $3-1=2>1$.
+
+<Figure
+  src="/images/os/memory/bounds.webp"
+  alt="Solid cells 254 and 255 end at a heavy line before a hatched cell marked 256."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 12.4</strong> The third position is outside an eight-bit linear address space. Reducing 256 to zero would redirect the third byte to the beginning.</>}
+/>
+
+Suppose the implementation instead computes the last address in an eight-bit unsigned register. The sum $254+2=256$ is reduced modulo 256 to zero. Testing whether this result is at most 255 accepts the request. In fact every possible result in the register passes that test. Even the valid two-byte request has an exclusive end of 256, so rejecting every request whose exclusive end cannot fit would lose a valid case too.
+
+The [RISC-V address space](https://docs.riscv.org/reference/isa/v20240411/unpriv/intro.html) uses circular address arithmetic. Our example imposes an additional linear buffer contract. If an address calculation wraps to zero, the processor can interpret zero as an address. That does nothing to establish that the byte there belongs to the buffer.
+
+Two edge cases determine the order of the checks. An empty request selects no bytes. We accept it at any valid start in this address-space model and skip the subtraction $n-1$. At the other extreme, a full-space request at zero needs a count of 256, which needs nine bits, even though the last offset 255 fits in eight. This pseudocode uses nonnegative integers and retains the full width of the count.
+
+```text
+fits_address_space(a, n, U):
+    if a > U:
+        return false
+    if n == 0:
+        return true
+    return n - 1 <= U - a
+```
+
+### An allocation imposes a second bound
+
+Let a valid allocation start at address $b$ and contain $L$ bytes. A caller supplies a nonnegative offset $d$ in bytes relative to $b$ and a count $n$. In allocation coordinates the permitted interval is $[0,L)$. We allow an empty operation at its end. First require $d\le L$. The first $d$ positions are then accounted for, leaving $L-d$ bytes for this request. Hence the complete size test is
+
+$$
+d\le L\quad\text{and}\quad n\le L-d.
+$$
+
+Evaluate the conditions from left to right, stopping at the first failure. With $L=4$ and $d=5$, an unsigned eight-bit subtraction performed too early would return $4-5+256=255$ and appear to provide space for 255 bytes. With $d=4$ the remainder is exactly zero and only an empty operation fits. Return directly in that case. Even forming the integer address $b+d$ could exceed $U$ at the top of memory.
+
+Take $b=20$, $L=4$, $d=2$ and $n=3$. The requested addresses 22, 23 and 24 all fit in the eight-bit machine. The allocation ends just before 24 and has only $4-2=2$ bytes left. A hardware access to 24 could succeed while changing a different object's contents. This is why a program needs the allocation length even on a machine that checks permissions for every memory access.
+
+For an array of $k$ complete elements with positive stride $s$ bytes per element, including any padding, suppose the request covers all $ks$ bytes. After checking $d$, divide the remaining byte count by $s$. The floor brackets discard the fractional part because a partial element cannot satisfy the request.
+
+$$
+k\le\left\lfloor\frac{L-d}{s}\right\rfloor
+$$
+
+For $L=18$, $d=3$ and $s=4$, the remaining 15 bytes hold three complete elements with three bytes left. Four elements need 16 bytes and fail by one. A count of 64 would produce 256 bytes, which an eight-bit product would reduce to zero. The division test rejects 64 before multiplying. Once the test passes, the product is bounded by $L-d$ and can be computed in a type that represents $L$. This proves a size bound alone. Alignment, permission and the lifetime of the allocation remain separate obligations.
+
+
+## The exact condition for exchanging two writes
+
+Two operations **commute** with respect to final memory if applying them in either order produces the same final byte at every address for every permitted initial state. For two successful writes with fixed inputs, the deciding condition is agreement on every shared destination. Disjoint ranges satisfy the condition automatically. Some overlapping ranges also satisfy it.
+
+Let $X$ and $Y$ be sequences of bytes chosen before either write starts. Write $m$ and $n$ for their respective lengths in bytes and $a$ and $b$ for their starting addresses. Assume the size checks passed. Denote their destination intervals by $I=[a,a+m)$ and $J=[b,b+n)$. Use $W_X$ for the operation that writes $X$ at $a$, and $W_Y$ for the corresponding operation at $b$. The expression $W_X(M)$ is the entire state after writing $X$. Evaluating that state at address $x$ gives
+
+$$
+W_X(M)(x)=
+\begin{cases}
+X[x-a] & x\in I,\\
+M(x) & x\notin I.
+\end{cases}
+$$
+
+The subtraction converts a byte address back to an index in the input. At the first destination this is zero. At the last destination of a nonempty write it is $m-1$. Replacing $X,a,I$ with $Y,b,J$ gives the second write's rule. Nesting the functions applies the inner operation first. We want to determine exactly when
+
+$$
+W_Y(W_X(M))=W_X(W_Y(M)).
+$$
+
+**Proof.** Fix an arbitrary address $x$. Outside both ranges, two applications of the frame condition preserve $M(x)$ in either order. Inside $I$ alone, $W_X$ installs $X[x-a]$ and $W_Y$ leaves that byte alone. Inside $J$ alone, the same reasoning gives $Y[x-b]$. These three cases impose no further constraint.
+
+The remaining case is $x\in I\cap J$, where the intersection symbol selects addresses in both ranges. In the left expression the last write is $W_Y$, so the final byte is $Y[x-b]$. In the right expression it is $X[x-a]$. Consequently equality requires
+
+$$
+X[x-a]=Y[x-b]
+$$
+
+at every shared address. A single disagreement gives a witness to unequal final states for **any** initial memory. Conversely, agreement everywhere in the intersection settles the fourth case. The four cases exhaust the address space, proving equality of the two state functions. The argument also covers empty requests because they have no shared destination.
+
+### A one-byte conflict and its removal
+
+Reset addresses 20 through 22 to $(7,7,7)$. Write $X=(8,9)$ at 20 and $Y=(4,5)$ at 21. Their only shared address is 21. The index in $X$ is $21-20=1$, while the index in $Y$ is $21-21=0$. The comparison is therefore between 9 and 4.
+
+<Figure
+  src="/images/os/memory/overlap.webp"
+  alt="A write of 8 and 9 at 20 and 21 overlaps a write of 4 and 5 at 21 and 22."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 12.5</strong> Only column 21 contains two proposed values. The last writer determines whether the final byte there is 9 or 4.</>}
+/>
+
+Writing $X$ first gives $(8,9,7)$ and then $Y$ gives $(8,4,5)$. Reversing the order gives $(7,4,5)$ followed by $(8,9,5)$. The two endpoints agree in both executions, exactly as the single-destination cases predict. Change only the first input byte of $Y$ to 9. Now the intermediate states are $(8,9,7)$ and $(7,9,5)$ respectively, and both final states are $(8,9,5)$. A reader of 20 between the operations could still distinguish 8 from 7. Equivalence of final states has a narrower scope than equivalence of all observations.
+
+There is a cost to recognizing the second case. For nonempty intervals ordered so that $a\le b$, a disjointness test needs only the starting distance $b-a$ and the first length $m$. The ranges are disjoint exactly when $b-a\ge m$. If they overlap, the first write has $m-(b-a)$ bytes left at $b$. Let $h$ be the number of shared bytes. The shorter remaining sequence determines it.
+
+$$
+h=\min\bigl(m-(b-a),n\bigr)
+$$
+
+For our example $h=\min(2-1,2)=1$. A conservative rule that accepts only disjoint ranges needs no payload reads and rejects both examples. An exact bytewise test can stop at the first difference but must compare all $h$ pairs in the equal case if it has no other information. Otherwise changing an unexamined pair would falsify its answer. That is a worst-case count of byte comparisons in this model, with no assumption about processor cycles or vector width.
+
+### A write whose value depends on a load
+
+Now let operation $C$ read 20 and copy that byte to 21. Let operation $D$ store 8 at 20. Starting from $(7,7)$, doing $C$ first preserves $(7,7)$ and then $D$ gives $(8,7)$. Doing $D$ first gives $(8,7)$ and then $C$ gives $(8,8)$. The destination sets are disjoint. The failed premise is that both input sequences were fixed in advance. The order determines what $C$ reads.
+
+For deterministic operations with fixed read and write sets, a useful sufficient rule follows. Require disjoint write sets and require each operation's writes to miss every input the other reads. Assume every effect is represented in those sets and both operations complete. Each operation then sees its original input values in either order, so its output bytes are fixed for that initial state. The disjoint case of the proof applies. This rule can reject harmless pairs, for example when both operations store the same constant at a common destination, but it needs no proof about what either operation computes.
+
+## Overlapping copies and the direction of traversal
+
+A copy has a source read for each destination write. To specify the result of an overlapping move, take the source bytes from the state **before** the first write. Let $u$ be the source start, $v$ the destination start, $n$ the byte count and $M_0$ the initial state for this move. Let $M_f$ denote the final state. The required result for every integer offset $0\le i<n$ is
+
+$$
+M_f(v+i)=M_0(u+i).
+$$
+
+Every address outside the destination retains its original value. This is the effect of `memmove` described in [the C11 committee draft N1570, sections 7.24.2.1–2](https://www.open-std.org/jtc1/sc22/wg14/www/docs/n1570.pdf#page=381). Its specification allows reasoning as if the source had first been copied to separate temporary storage. The adjacent `memcpy` specification makes overlapping copies undefined. The following trace concerns a particular byte loop. It cannot predict what an overlapping call to `memcpy` will do.
+
+Start with four bytes `A B C D` at 20 through 23. The letters stand for distinct single-byte values. Set $u=20$, $v=21$ and $n=3$. The required destination is the original `A B C`, so the complete final row must be `A A B C`. Suppose each iteration loads one byte from the current state and immediately stores it, starting at offset zero.
+
+<Figure
+  src="/images/os/memory/copy.webp"
+  alt="Rows ABCD, AACD, AAAD and AAAA with each newly written A shaded."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 12.6</strong> The shaded destination becomes the next source in a forward copy. The second iteration therefore reads A where the original sequence held B.</>}
+/>
+
+At offset zero the loop reads `A` at 20 and overwrites `B` at 21. At offset one it reads the new `A` at 21 and overwrites `C` at 22. At offset two the new `A` at 22 replaces `D` at 23. Each local load and store obeys the one-byte specification. The first store destroys an unread input of the next iteration.
+
+Traversing backwards fixes the dependency in this example. Offset two copies `C` from 22 to 23, yielding `A B C C`. Offset one copies `B` from 21 to 22, yielding `A B B C`. Offset zero copies `A` from 20 to 21, yielding `A A B C`. Each overwritten source byte had already been read.
+
+### Proof for any displacement
+
+Assume one linear address space with distinct storage at distinct addresses. Both ranges are valid and stable. For a rightward move let $\delta=v-u>0$ be the displacement in bytes. At offset $i$, the destination has source-relative position $i+\delta$. If that position lies inside the source, its index is strictly greater than $i$.
+
+Use the following invariant just before processing offset $i$ in descending order. All destination offsets greater than $i$ already hold their required original source values. All source offsets from zero through $i$ still hold their initial values. Before the first iteration, $i=n-1$ and the first condition concerns an empty suffix. The second condition holds because no stores have occurred.
+
+The load at $u+i$ therefore retrieves the required byte. The store at $v+i$ is distinct from all completed destinations and can affect only a source index greater than $i$. Thus it preserves the remaining unread prefix. The completed suffix grows by one, establishing the invariant for the next iteration. After offset zero the suffix covers the full destination. Since every store targeted a destination byte, the frame condition holds as well.
+
+For a leftward move let $\delta=u-v>0$ instead. The destination's source-relative position is now $i-\delta$, strictly smaller than $i$. Process offsets in ascending order. Before each iteration the completed destination prefix is correct and the unread source suffix starting at $i$ is intact. A store changes only an earlier source index or a position outside the source, preserving the next suffix. For example, moving `B C D` from 21 to 20 yields `B B C D`, then `B C C D`, then `B C D D`. Equal starts and zero lengths require no copy in this model.
+
+Both directions can use a single temporary byte plus counters. For distinct starts and positive $n$, the simple directional algorithm performs $n$ source reads and $n$ destination writes. A literal two-pass snapshot uses $n$ temporary bytes, adds $n$ temporary writes and $n$ temporary reads, and gives the same required final state. These are logical byte operations. Real library implementations can combine operations or keep a short snapshot in registers. The proof explains why a full temporary array can be eliminated under the stated mapping assumptions.
+
+
+## Address translation changes the identity of a byte
+
+In a system with virtual memory, a program supplies a **virtual address**. For an ordinary access to resident RAM, address translation selects a physical location and checks whether the access is permitted. The operating system maintains mapping information in page tables. A processor's memory management unit can use cached translations or consult the tables to carry out the access. The [Linux page table documentation](https://docs.kernel.org/mm/page_tables.html) describes how the virtual address selects entries and how a page fault can transfer control to the kernel.
+
+For one fixed mapping context, write $T(x)$ for the physical byte address selected by virtual address $x$. Let $H$ map physical byte addresses to byte values in RAM. For a permitted read with a translation present, our earlier memory function becomes a composition.
+
+$$
+M(x)=H(T(x))
+$$
+
+If a translation is absent, the expression gives no byte. The kernel might establish a mapping and let the instruction retry, or the access might fail. A readable mapping can also deny a write. We must specify access type and mapping context before using the equation to predict the result of a store.
+
+### Page numbers, frame numbers and aliases
+
+Consider a simplified machine with equal-sized virtual **pages** and physical **frames** of $P=16$ bytes each. This small size makes the arithmetic visible. Let $q$ be the virtual page number and $r$ the byte offset within it. Integer division decomposes $x$ into $q$ complete pages and $r$ extra bytes.
+
+$$
+q=\lfloor x/P\rfloor,\quad r=x\bmod P
+$$
+
+Let $F(q)$ be the physical frame number in the mapping for page $q$. Multiplying the frame number by bytes per frame gives the physical address of its first byte. The offset within the page passes through unchanged.
+
+$$
+T(x)=P\,F(q)+r
+$$
+
+Map pages 1 and 2 to frame 6 with shared read and write access. Address 20 decomposes as $1\cdot16+4$, and 36 as $2\cdot16+4$. Both therefore select $6\cdot16+4=100$. Address 21 has offset 5 and selects 101. Set $H(100)=H(101)=7$. A store of 8 through virtual address 20 changes physical byte 100. Reading 36 now returns 8 and reading 21 returns 7. The earlier frame condition holds in physical coordinates. In virtual coordinates it must preserve every $x$ for which $T(x)\ne T(20)$.
+
+For two single-byte writes of 8 at 20 and 9 at 36, comparing virtual intervals alone predicts independence. Applying the proof at physical address 100 instead gives final value 9 in the first order and 8 in the reverse order. We recover the original interval proof if translation is **injective** over the addresses involved, meaning different virtual addresses always select different storage there. Without that assumption, compare the actual destination locations. If one block visits a physical byte several times, first determine its last value for that byte using the block's specified order.
+
+The same example exposes a hidden assumption in the copy proof. With both pages mapped to frame 6, copying three bytes from virtual 20 to virtual 37 looks disjoint. The source actually occupies physical 100 through 102 and the destination occupies 101 through 103. Put `A B C D` at those four physical positions. A loop that chooses forward traversal solely because the virtual ranges are disjoint produces `A A A A` again. The invariant failed at the first store to virtual 37, which also changed the unread source at virtual 21. Capturing all three inputs before writing still produces `A A B C` under this mapping.
+
+The converse also matters. Another process can map its page 1 to frame 2. Its virtual address 20 then selects $2\cdot16+4=36$ in physical memory. The numeral 20 alone cannot identify a shared byte across two processes. On Linux, [the mapping flags in mmap(2)](https://man7.org/linux/man-pages/man2/mmap.2.html) distinguish shared mappings from private copy-on-write mappings. With a private mapping a write can cause a private copy to be established. The translation used before that write need not hold afterwards. To apply a fixed-mapping proof, choose a time interval in which that assumption actually holds.
+
+### A contiguous buffer across two pages
+
+For a new example keep page 1 in frame 6 and change page 2 to frame 2. Put the four UTF-8 bytes from Lesson 11 at virtual addresses 30 through 33. The two pages now name distinct frames. The boundary lies inside the encoding of one character.
+
+<Figure
+  src="/images/os/memory/split.webp"
+  alt="Bytes 41 and EB at 30 and 31 are separated by a page boundary from B4 and 84 at 32 and 33."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 12.7</strong> The second character starts before the dashed line and ends after it. Its bytes remain consecutive in virtual memory even though the next frame begins at physical address 32.</>}
+/>
+
+Divide 30 by 16 to get page 1 and offset 14. Addresses 30 and 31 therefore map to physical 110 and 111. Address 32 decomposes as $2\cdot16+0$, so the next pair maps to 32 and 33. Incrementing physical address 111 would give 112, the first byte of frame 7. Nothing in this mapping says that byte belongs to the buffer. Incrementing the virtual address and translating again gives the required byte `B4`.
+
+For a general nonempty request beginning at offset $r$ within its first page, the last byte is $r+n-1$ bytes from the beginning of that page. Every complete group of $P$ in this distance accounts for one transition to another page. Let $p$ count virtual pages touched. Include the first page as well.
+
+$$
+p=1+\left\lfloor\frac{r+n-1}{P}\right\rfloor
+$$
+
+This is a mathematical count of distinct virtual pages. It gives no count of page faults or page-table memory accesses. An empty request touches zero pages. For $r=14$ and $n=4$, the last relative position is 17, giving $1+\lfloor17/16\rfloor=2$. At length two the last position is 15 and the count falls to one. A four-byte request starting at 28 also fits one page, since its initial offset is 12.
+
+To evaluate the count without overflowing an intermediate sum, first compute $c=P-r$, the space left in the first page including the starting byte. For $0<n\le c$ return one. Otherwise let $z=n-c$ be the positive residual length. The residual begins at a page boundary, so its last relative position is $z-1$. Adding the first page to the residual page count gives $2+\lfloor(z-1)/P\rfloor$. For our four-byte request $c=2$ and $z=2$, giving two pages again. Use a count type that represents $P$ as well as $n$.
+
+### Permission failure and partial progress
+
+Suppose page 1 permits writes and page 2 permanently denies them. The range starting at 30 satisfies the allocation arithmetic for a four-byte buffer. Consider two hypothetical kernel copy routines with stable mappings, no competing writers and no possible failure except this permission check. Both receive four bytes and inspect permissions once per visited page.
+
+A routine that checks each page just before copying its part checks page 1, writes `41 EB`, checks page 2 and stops. It has performed two checks and two byte writes. It must communicate how much it changed if its caller needs to resume. A routine that checks all destination pages first also performs two checks but writes zero bytes on this failure. On success both routines perform two permission checks and four byte writes. The second delays the first write until all checks finish and requires those checks to remain valid until use.
+
+If a mapping can change between checking and storing, the second guarantee needs additional synchronization. If another reader can observe the stores, even successful validation of every page gives no guarantee of an indivisible four-byte update. These are properties of the two specified algorithms. A particular system call has its own rules for reporting progress.
+
+## Short reads, valid bytes and decoder state
+
+The Linux [read(2) interface](https://man7.org/linux/man-pages/man2/read.2.html) accepts a file descriptor, a destination buffer and a requested byte count. A successful call can return fewer bytes than requested. For a seekable regular file the offset advances by the number of bytes actually read. To isolate this effect, restore both pages' write permissions and start with four zero bytes in the buffer at 30. Assume a stable file containing `41 EB B4 84`, an initial file offset of zero and no other operation changing that offset.
+
+Let $C$ be buffer capacity in bytes, $n$ the count requested this time and $k$ the nonnegative return value on success. For a request beginning at the buffer's first byte we require $0\le k\le n\le C$. Suppose $C=n=4$ and the call returns $k=2$. This is a specified short result for the example. The page boundary by itself predicts no such result.
+
+<Figure
+  src="/images/os/memory/partial.webp"
+  alt="Four zero bytes before a read and 41 EB 00 00 afterwards, with the first two bytes shaded."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 12.8</strong> A return of two certifies only the shaded prefix as new input. The unshaded suffix still reflects the previous memory state.</>}
+/>
+
+The file offset is now 2. Addresses 30 and 31 contain bytes from file offsets 0 and 1. Addresses 32 and 33 still contain zero from initialization. A zero byte is a possible input value, so scanning the contents for a zero cannot establish where the transfer stopped. If these two positions had initially held `B4 84`, the buffer would even look complete after the first call. Processing all four positions and then reading the remaining two would deliver the last pair twice.
+
+### Filling the same allocation
+
+To accumulate a complete record, let $j$ be the number of bytes already accepted into the buffer and $b=30$ its base. The invariant is that the first $j$ bytes equal the first $j$ file bytes in order, and that the next file offset is $j$. Initially $j=0$ and the invariant concerns an empty prefix. While $j<C$, request $C-j$ bytes at $b+j$. This uses exactly the allocation bound proved earlier.
+
+A positive return $k$ satisfies $k\le C-j$. The write starts immediately after the established prefix, leaving it intact, and appends the next $k$ bytes. The file offset and valid length both increase to $j+k\le C$. This proves the invariant for the next iteration. After the first two bytes, the next destination is $30+2=32$ and the request is $4-2=2$ bytes. A second return of two installs `B4 84` at 32 and 33. Now $j=C=4$ and the entire allocation is valid input.
+
+Progress needs a separate argument. Every positive return reduces the remaining length by at least one. For this four-byte target there can be at most four positive returns. A zero return on a positive request to this regular file indicates end of file. If the file ended after `41 EB`, the valid prefix would remain two bytes and the record would be incomplete. An error return of $-1$ requires separate error handling. It cannot be added to the valid length, and the interface does not generally guarantee the file position after an error. The invariant alone cannot justify an unconditional retry.
+
+### Reusing the first two addresses
+
+A streaming reader can instead keep a two-byte buffer and process each successful chunk before reusing it. After `41 EB` the decoder has emitted `A`. The three-byte UTF-8 lead `EB` contributes the low four bits, hexadecimal `B` or decimal 11. Two continuation bytes are still required. Save the partial integer, the remaining count and the sequence's starting file offset 1 for diagnostics. The decoder also needs the validity constraints for the next byte. For this lead both remaining bytes must lie between `80` and `BF` inclusive.
+
+Now the second call can overwrite addresses 30 and 31 with `B4 84`. The old address 31 still names the second buffer position, which contains `84`. Saving that address alone would have lost the contribution of `EB`. The saved integer still holds 11.
+
+Each verified continuation supplies six bits. Let $y$ be the accumulated integer and $e$ the unsigned value of the next continuation. Multiplication by $2^6=64$ shifts the earlier bits up six places. Subtracting 128 removes the fixed high bits of a valid continuation, leaving a value from 0 to 63. The updated integer $y'$ is
+
+$$
+y'=64y+(e-128).
+$$
+
+For `B4` the contribution is $180-128=52$, giving $64\cdot11+52=756$ with one continuation left. For `84` it is $132-128=4$, giving $64\cdot756+4=48\,388$, or `U+BD04`. The remaining count reaches zero and the decoder emits the second scalar. Both buffer designs deliver the same four input bytes exactly once. One retains the entire byte sequence for later use. The other permits early reuse by preserving the state needed to finish decoding.
+
+Finally, suppose the editor used the four-byte allocation and changes its first byte from `41` to `42`. A fresh load at 30 observes the edit. Reading the same file again from offset zero into a separate allocation still supplies `41` under our stable-file assumption. The earlier read created a copy. It established no continuing alias between file offset zero and address 30. In Lesson 13 we will follow these two copies through editing, saving and loss of power to determine which version remains available.
