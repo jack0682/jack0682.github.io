@@ -1,0 +1,361 @@
+---
+title: "Working Memory and Persistent Storage"
+slug: working-memory-and-persistent-storage
+lessonNumber: 13
+date: 2026-12-17
+summary: "Follow a deleted line through an editor buffer, the Linux page cache and an SSD. Derive the byte counts that make a save correct and the conditions that let it survive power loss."
+---
+
+**Working memory** holds the state a running program can use and modify directly. **Persistent storage** retains information across a specified interruption, here a loss of power to the entire computer. A text editor usually works on a private copy of a document in ordinary RAM. We will track one deletion through that copy, the file that other programs can read and the storage that recovery depends on. The key result is that we can prove exactly what a second reader will see and still have insufficient information to predict what a reboot will recover.
+
+Start with a file containing three lines. Each line consists of one letter and one line feed. Open it, delete the middle line and leave the document open. A second program opens the same file. The editor displays `A` and `C`. The second program displays `A`, `B` and `C`. Now give the editor a faulty Save command that writes every byte of its edited text at the start of the file and reports success. The second program reopens the file and displays `A`, `C` and **another `C`**.
+
+<Figure
+  src="/images/os/storage/views.webp"
+  alt="The editor shows A and C with the cursor after C. The file beside it still shows A, B and C."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 13.1</strong> Deleting the middle line changed the editor's private text. Opening the file at this instant still supplies all three lines to a second reader.</>}
+/>
+
+All three displays follow from ordinary byte transfers. To explain the extra line we need the length of each copy as well as its contents. To decide whether it will still be there tomorrow we also need to know which operations completed, what they promised and what failed.
+
+## Three observations of the same document
+
+A byte has a location within an object. An operation on that object determines which other observations can change. [Lesson 12](/os/memory-and-addresses/) ended with `41 EB B4 84` copied from a file into addresses 30 through 33. Changing address 30 from `41` to `42` changed the first letter of the copy. A new read from file offset zero still delivered `41`. We will reuse the addresses for a different document so that even its line boundaries can be checked one byte at a time.
+
+The new document uses UTF-8, a single line feed after **every** letter, no carriage returns and no other bytes. All byte values in code type below are hexadecimal. Addresses, offsets and lengths are decimal. A line feed is `0A`. The letters `A`, `B`, `C` and `D` have byte values `41`, `42`, `43` and `44` respectively. We count lines by their terminating line feeds. We suppress the empty editing position after the final line feed in all the illustrations.
+
+| File offset in bytes | 0 | 1 | 2 | 3 | 4 | 5 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Original byte | `41` | `0A` | `42` | `0A` | `43` | `0A` |
+| Meaning | A | LF | B | LF | C | LF |
+
+Use a previously synchronized regular file on a local Linux filesystem. Its name already survives a reboot. One editor has permission to read and write it. No other writer, autosave, recovery log or replacement of the file intervenes. Our calls use ordinary buffered I/O without append mode. A second reader makes fresh requests after specified operations have completed. Assume a filesystem with coherent reads and writes and storage that honors its synchronization contract. We will identify exactly where these conditions enter the argument.
+
+For compactness let $X$ denote the six original bytes, $Y$ the four desired bytes `41 0A 43 0A` and $Z$ the six bytes `41 0A 43 0A 43 0A`. These are complete sequences, including their lengths. Write $|X|$ for the number of bytes in $X$. Use $X[i]$ for its byte at zero-based index $i$, and $X[i:j]$ for the consecutive bytes starting at $i$ and stopping just before $j$. The index bounds must satisfy $0\le i\le j\le |X|$. The slice contains $j-i$ bytes, including zero when the bounds coincide.
+
+We need three distinct observations at a given instant.
+
+- $E$ is the logical byte sequence that the editor would serialize right now. In this editor the renderer and serializer use the same length. Neither inserts or removes any bytes.
+- $F$ is the complete sequence a new reader would get from offset zero to end of file if the file stayed unchanged during that read. It describes the **live file**, including changes still in the operating system's memory.
+- $\mathcal R$ is the set of recovery outcomes compatible with our evidence if power fails at this instant. Each outcome records the complete recovered sequence or a distinct failure outcome for an inaccessible file. We include every behavior the chosen failure model permits. We make no probability assignment.
+
+A set is necessary because recovery has not happened yet. Two computers can have identical $E$ and $F$ and have completed different amounts of background I/O. The assertion $\mathcal R=\{Y\}$ means every permitted recovery returns exactly $Y$. The weaker assertion $Y\in\mathcal R$ means at least one permitted recovery returns $Y$. Only the first justifies promising that particular version to the user.
+
+Immediately after a complete load, $E=F=X$ and $\mathcal R=\{X\}$ by the initial synchronization and the absence of file changes. After the private deletion, $E=Y$, $F=X$ and $\mathcal R=\{X\}$. An editor crash at this point destroys the process's ability to use $E$. Restarting it and reading the file reconstructs $X$. Even if the machine never loses power and RAM still contains fragments of the old allocation, the new process has no document recovery protocol for those fragments.
+
+Change one premise. Suppose the application stores periodic drafts in a separate file and successfully synchronizes a draft containing $Y$. The original file still has $F=X$. The application may now display $Y$ on restart by opening the draft. Its display alone no longer tells us which bytes a fresh reader of the original path will receive. Throughout this lesson, recovery means reopening the specified file after filesystem recovery.
+
+## Volatile cells, persistent media and transfer units
+
+Ordinary **dynamic random-access memory** (DRAM) represents information using charge stored in a tiny capacitor. The charge gradually leaks away. While the device is powered, refresh operations restore charge often enough for the device to meet its retention specification. Software can keep a byte unchanged for hours even though the device performs many refresh operations during that time. Removing power removes that maintenance guarantee. Volatility places a limit on what software can rely on even if some physical state takes time to decay.
+
+[Berkeley's DRAM lecture](https://people.eecs.berkeley.edu/~pattrsn/294/lec2.html) describes the mechanism of refresh. A sense amplifier detects a small voltage difference, amplifies it and restores charge while the cell is connected. We can estimate the time available to do this in a simplified model. Let $C_m$ be the cell capacitance in farads, $\Delta V$ the allowed voltage drop in volts before a charged cell becomes unreliable, and $I$ a constant positive leakage current in amperes. The subscript $m$ identifies the memory cell. Losing charge $C_m\Delta V$ consumes the voltage margin. Current is charge lost per second here. Dividing the allowable loss by that rate gives the time $\tau$ in seconds to exhaust the margin.
+
+$$
+\tau=\frac{C_m\Delta V}{I}.
+$$
+
+For an illustrative cell with $C_m=20$ femtofarads, $\Delta V=0.2$ volts and $I=100$ femtoamperes, the prefix femto denotes a factor of $10^{-15}$. The stored charge can drop by $4\times10^{-15}$ coulombs. Dividing by $100\times10^{-15}$ coulombs per second gives 0.04 seconds, or 40 milliseconds. Double the leakage and that interval falls to 20 milliseconds. A refresh after 30 milliseconds would now come too late. Real leakage varies across cells and with operating conditions. A controller must meet the device specification with margin. The calculation describes the sensitivity of one model cell.
+
+NAND flash in a solid-state drive (SSD) uses trapped charge that can persist without that periodic powered refresh. The controller reads the stored state and supplies bytes to the host through a storage interface. Retention has physical limits. A power-loss guarantee assumes a functioning device within its operating and retention limits. [Kioxia's Reliability Handbook, section 2-1-7](https://www.kioxia.com/content/dam/kioxia/en-jp/about/asset/reliability-handbook-e.pdf#page=62) describes one construction. An insulating film separates a floating gate from its surroundings. Stored charge changes the voltage needed to make the transistor conduct. Measuring conduction at a reference voltage lets the device distinguish stored states. Loss of charge can eventually move a state across that decision threshold.
+
+<Figure
+  src="/images/os/storage/media.webp"
+  alt="A DRAM module with several chips sits beside a solid-state drive."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 13.2</strong> The DRAM module on the left needs power and refresh to retain data. The SSD on the right can retain programmed flash contents without host power. Some writes accepted by the drive can still be waiting in volatile memory.</>}
+/>
+
+Consider a machine whose processor loads a byte from the editor at virtual address 32. The processor uses the current address translation and may satisfy the request from a CPU cache. If the machine has to fetch data from DRAM, the memory system can fetch neighboring bytes together. None of those actions asks the SSD for file offset 2. The correspondence between the two positions was established by a particular read into this allocation. Reusing the allocation for another document changes the correspondence without changing address 32.
+
+Now start from the file. A **page cache** is memory the operating system uses to retain file contents for reuse. On Linux the [normal buffered file path uses this cache](https://docs.kernel.org/mm/page_cache.html). Conceptually the kernel looks up a position using the file's identity and an index within that file. On a hit it already has usable data there. On a miss for ordinary allocated data it can arrange storage I/O, wait for the needed data and then copy bytes into the process. Linux manages the cached memory in units called *folios*, which can cover multiple base pages. We will count base-page ranges so that the arithmetic does not depend on how the kernel groups them.
+
+Let $P$ be the number of bytes in one base page, a positive integer. Consider a request covering $n$ consecutive, existing file bytes starting at a nonnegative file offset $o$. Assume $n>0$. The first byte belongs to page $a$ and the last to page $b$. Dividing an offset by $P$ counts full pages before its page. The floor brackets discard the fractional part. The last included offset is one less than the first excluded offset.
+
+$$
+a=\left\lfloor\frac{o}{P}\right\rfloor,\qquad
+b=\left\lfloor\frac{o+n-1}{P}\right\rfloor.
+$$
+
+The page indices are consecutive. Subtracting the endpoints counts the gaps between them. To obtain $q$, the number of pages touched, include the first page too.
+
+$$
+q=b-a+1.
+$$
+
+Take $P=4096$ bytes. The whole six-byte file starts at zero and ends at offset 5. Both quotients round down to zero, so $q=1$. Six valid file bytes occupy part of one page range. A request for 4096 bytes at offset zero still encounters end of file after six. The size of the cache allocation gives no permission to return another 4090 file bytes.
+
+Keep the length at six but place that same sequence inside a larger file at offset 4093. Now the last offset is $4093+6-1=4098$. The first page contributes offsets 4093 through 4095 and the next contributes offsets 4096 through 4098. Each contributes three bytes. The indices are 0 and 1, so $q=2$. With the second page already resident and the first missing, only one of the two page ranges lacks data. With $n=0$ there is no last byte and we define $q=0$ separately.
+
+This count describes coverage. Turning it into a count of physical reads would require a policy for reading ahead, device request merging, cache residency and the file's physical layout. In particular, reading our six bytes twice can require no device access on the second pass while still producing two independent process buffers. The physical reason to keep a copy and the logical reason two copies can diverge are separate.
+
+## Opening a file and constructing the private copy
+
+On Linux, [`open`](https://man7.org/linux/man-pages/man2/open.2.html) resolves the path and returns a **file descriptor**, a small integer in the process that refers to an open file description. The description holds, among other state, the current file offset and status flags. Our editor opens the existing file for reading and writing with `O_RDWR`. It omits `O_TRUNC`, which could destroy the old contents immediately upon opening. At this point the editor has a way to request bytes and an initial offset of zero. It still has to build its document.
+
+Let $M[u]$ denote the byte at memory address $u$ in this process. Reserve six writable bytes beginning at address $s=30$ in our small address model. Initially zero bytes are valid document data. Let $k$ count the bytes already copied. Let $f$ be the current offset in the open file description. Assume exclusive use of that description and a stable file $X$. Our loop maintains two statements at the start of every read.
+
+$$
+f=k,\qquad M[s:s+k]=X[0:k].
+$$
+
+The first says where the next byte comes from. The second says which memory range we can already use. Both hold initially because $k=f=0$ and both slices are empty. To advance, request up to three bytes, limited by the remaining capacity $6-k$, at destination $s+k$. If [`read`](https://man7.org/linux/man-pages/man2/read.2.html) returns a positive count $r$, the kernel has placed file bytes $k$ through $k+r-1$ at addresses $s+k$ through $s+k+r-1$. It advances $f$ by $r$. The destination starts exactly after the existing prefix. Increasing $k$ by the same $r$ therefore restores both statements. This is an induction proof for any sequence of positive counts that fit the requests.
+
+<Figure
+  src="/images/os/storage/reads.webp"
+  alt="Addresses 30, 31 and 32 hold 41, 0A and 42. Addresses 33, 34 and 35 hold 0A, 43 and 0A."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 13.3</strong> The first three-byte transfer ends on B. Its line feed arrives at address 33 in the second transfer. A read boundary can split a line.</>}
+/>
+
+With returns of 3 and 3, the first call puts `41 0A 42` at 30 through 32. The second starts at file offset 3, so its first byte is the line feed belonging to `B`. It puts `0A 43 0A` at 33 through 35. The editor now has $k=6$, and the current file offset is 6. An independent open of the same file gives the other reader its own offset of zero. The first reader can also use [`pread`](https://man7.org/linux/man-pages/man2/pread.2.html) with an explicit offset of zero to obtain the first byte without changing its current offset of 6.
+
+**A short read changes both coordinates.** Suppose the first call requests three bytes but returns two. Then $k=f=2$. The next destination must be 32. A three-byte read there places `42 0A 43` at 32 through 34. The remaining capacity is one byte. The final request puts `0A` at 35. Advancing the destination by the first *request* of three would leave 32 untouched. It would place `43` at 35 and require address 36 for the last line feed, outside the allocation.
+
+We used prior knowledge of a stable six-byte length. Reaching capacity proves that the allocation is full. For a file of unknown size, a seventh byte may exist. A positive-size read into separate scratch space can distinguish end of file from further data. A zero return on a positive-size regular-file read at the current end indicates no more bytes there at that moment. A request of size zero cannot perform this test. A read error also cannot establish end of file. The editor must keep a partially loaded prefix separate from a document it is prepared to overwrite in full.
+
+**A sequence of reads can combine different versions.** Remove only the stable-file assumption. Let the first call read three bytes of $X$. Before the second call, a writer completes a replacement of all six bytes in the same file with `44 0A 45 0A 46 0A`, the lines `D`, `E` and `F`. Model this change as a single transition between the two reads. The second call returns `0A 46 0A`. Our combined result is `41 0A 42 0A 46 0A`, the lines `A`, `B` and `F`. Neither complete version contained those three lines. Both counts and the final length passed every arithmetic check. The induction failed where we used the same $X$ on successive calls. An explicit offset would fix a moving cursor but could not supply the missing version guarantee.
+
+## Deletion, logical length and stale bytes
+
+Our editor represents a loaded document by a base address, a capacity and a logical length. The capacity bounds the memory it owns. The length bounds the bytes it interprets as text. Suppose the capacity is six bytes and the initial logical length $L$ is six bytes. The document is $M[s:s+L]$. The editor's line index can be reconstructed by scanning this range for `0A`. Initially the terminators are at indices 1, 3 and 5. The line after the first terminator begins at 2 and extends through the terminator at 3.
+
+To delete a range, let $d$ be its first index and $h$ its size in bytes. Check $0\le d\le L$ and $0\le h\le L-d$ before forming the end index. The prefix has $d$ bytes and stays in place. The removed portion has $h$ bytes. Everything else belongs to a suffix of length $m$ bytes. The new length $L'$ is the sum of the two retained lengths.
+
+$$
+m=(L-d)-h.
+$$
+
+$$
+L'=d+m=L-h.
+$$
+
+For the middle line, $d=2$ and $h=2$, so $m=(6-2)-2=2$ and $L'=4$. Move the suffix starting at address $30+2+2=34$ to $30+2=32$. The editor copies `43` from 34 to 32 and `0A` from 35 to 33. The latter store repeats the old value. Then it publishes the new length to the renderer, with no intervening observations in this single-threaded edit. The renderer now finds terminators only at 1 and 3.
+
+<Figure
+  src="/images/os/storage/tail.webp"
+  alt="Four bytes 41 0A 43 0A are followed by two hatched bytes 43 0A within one six-byte allocation."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 13.4</strong> The first four bytes form the edited text. The hatched cells retain the source of the move, but the renderer stops before them.</>}
+/>
+
+The bytes at 34 and 35 still hold `43 0A`. No instruction in the deletion needed to change them. The editor now has six initialized bytes and four valid document bytes. Reading the last pair as text would be a mistake even in a language that permits access to every byte of the allocation. Conversely, clearing those bytes to `00 00` would leave two unwanted zero bytes in the output if a serializer used the capacity. Length carries information that clearing alone cannot supply.
+
+**Why the move order matters.** Let $j$ count the suffix bytes already moved, with $0\le j<m$. At step $j$ the source index is $d+h+j$ and the destination is $d+j$. For a nonempty deletion the destination is strictly smaller. Every future source index is larger than the present source, so no store can destroy an unread source. After the step the first $j+1$ suffix bytes are correct. Repeating this argument proves that a forward move works even if the ranges overlap. [`memmove`](https://man7.org/linux/man-pages/man3/memmove.3.html) specifies the correct result for overlapping storage without requiring the caller to select a direction.
+
+Delete the **first** line of $X$ instead. Now $d=0$, $h=2$ and $m=4$. The source indices are 2 through 5 and the destination indices 0 through 3. A backward loop first writes source 5 into 3 and source 4 into 2. When it finally reads 3 and 2, both have already been overwritten. It produces `43 0A 43 0A`, two copies of `C`. The forward loop reads the original `42` at 2 before overwriting it and produces `42 0A 43 0A`. For deletion of the **last** line, $d=4$ and $m=0$. The editor only needs to change its logical length. The same two-byte deletion can thus require four, two or zero bytes of data movement.
+
+This calculation also locates the isolation boundary. In the private buffer, all three deletions leave $F=X$. Suppose instead the editor obtains a writable [`MAP_SHARED` file mapping](https://man7.org/linux/man-pages/man2/mmap.2.html) and makes the middle deletion using stores directly into the mapped file. The store of `43` at relative index 2 now changes file data other shared users can observe. The editor's private length still cannot shrink the file. The live file can therefore contain $Z$ before the user issues Save. A `MAP_PRIVATE` mapping gives copy-on-write behavior for the editor's own stores. The Linux interface leaves visibility of subsequent external file changes in such a private mapping unspecified. The choice of mapping alone cannot provide a stable snapshot against another writer.
+
+
+## Overwriting bytes and setting the end of file
+
+A file update specifies both a range of bytes to replace and an intended final length. For our editor the source is a fixed copy of $Y$. Destination positions are file offsets. The current offset $f$ is still 6 from loading the document. A successful ordinary [`write`](https://man7.org/linux/man-pages/man2/write.2.html) of four bytes would therefore put $Y$ at offsets 6 through 9. The resulting ten bytes would spell the five lines `A B C A C`. Even a subsequent reduction to four bytes would retain the **first** four, the lines `A B`.
+
+Use `pwrite` instead. Its explicit offset selects the start of this transfer while leaving $f$ alone. The [Linux description of positioned I/O](https://man7.org/linux/man-pages/man2/pread.2.html) documents a crucial exception to the expected placement rule. With `O_APPEND` set on Linux, `pwrite` appends even if the supplied offset is zero. We excluded that flag when opening the file.
+
+Let $w$ be the number of bytes already accepted in this save. While $w$ is less than four, supply a source beginning at index $w$ of $Y$, request $4-w$ bytes and use destination offset $w$. For a positive return $r$, increase $w$ by $r$. To calculate the entire live file during this loop, write $\Vert$ for concatenation of byte sequences. For every completed prefix we claim
+
+$$
+F=Y[0:w]\ \Vert\ X[w:6].
+$$
+
+Initially $w=0$ so the first slice is empty. One successful step replaces exactly the first $r$ bytes of the remaining old slice with the next $r$ bytes of $Y$. It leaves the rest alone. The new split is at $w+r$ and the claim holds again. The proof depends on a fixed source, correct placement and exclusive writing. It also explains why the loop must advance by the return count even if a larger request seemed certain to succeed.
+
+| Bytes returned by this call | Total accepted $w$ | Live bytes in order | Lines |
+| --- | --- | --- | --- |
+| Before writing | 0 | `41 0A 42 0A 43 0A` | A B C |
+| 2 | 2 | `41 0A 42 0A 43 0A` | A B C |
+| 1 | 3 | `41 0A 43 0A 43 0A` | A C C |
+| 1 | 4 | `41 0A 43 0A 43 0A` | A C C |
+
+The first two accepted bytes reproduce existing values. The third replaces `42` with `43`. The fourth reproduces a line feed. A comparison of file contents at the last two rows cannot tell us whether the fourth transfer happened. Its completion comes from the count. If a call is interrupted with `EINTR` before transferring anything, retry the same range. Treat a zero count on a positive request as a lack of progress. On an unrecoverable error stop, retain the source and report incomplete saving. Truncating after just the first row of two accepted bytes would discard the original `C` while retaining `B`.
+
+<Figure
+  src="/images/os/storage/length.webp"
+  alt="The six-byte file contains A, C and C with the first C emphasized. The four-byte file contains A and C."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 13.5</strong> The emphasized C came from the overwrite. The other C was already at the end of the file. Reducing the length removes just that old final line.</>}
+/>
+
+The last two file bytes were outside **every** request. They survived from $X$. This is a different pair of locations from the stale bytes at memory addresses 34 and 35 in Figure 13.4. Set those memory locations to `00 00` and repeat the four-byte write. The file still ends in `43 0A`. Alternatively, initialize the file with a last line `D` and overwrite its first four bytes with the same fixed $Y$. This time the output is `A C D`. Those two controlled changes identify the source of the extra line.
+
+More generally, let $u$ be the initial file length in bytes and $v$ the intended length, both nonnegative. A completed overwrite of $v$ consecutive bytes from zero extends the file if it reaches past the old end. It never removes a byte beyond its range. The resulting length is the larger of the two lengths. Let $t$ count the old bytes still present after the new prefix. Then
+
+$$
+|F|=\max(u,v).
+$$
+
+$$
+t=\max(u-v,0).
+$$
+
+With $u=6$ and $v=4$, two bytes survive. With $v=8$, the file grows by two and no tail survives. With $v=0$, the loop makes no calls and the entire old document survives. A Save command for an empty document needs a length operation even though it has no payload to send.
+
+For a writable regular file, a successful [`ftruncate`](https://man7.org/linux/man-pages/man2/truncate.2.html) with length four discards bytes at offsets four and above and leaves $f$ unchanged. The prefix proof establishes that the retained range equals $Y$. The length operation establishes that the range is the whole file. Together they prove $F=Y$. Now $f=6$ lies beyond the new end. An ordinary read there returns zero. A fresh reader starting at zero gets four bytes. If the editor accidentally wrote a single `44` at the old cursor, the file would grow to seven bytes with zeros at offsets 4 and 5.
+
+**Correct final contents and atomic publication are separate properties.** An observer between the overwrite and the length change could have obtained $Z$. Truncating to zero first would remove that particular result but would expose an empty file, followed by a two-byte file if the first transfer stopped at two. If the process dies then, the live file contains only `A` and its line feed. Writing first preserves more of the old data in this case, yet still permits an intermediate version.
+
+For the same four output bytes an editor could instead construct a separate file in the same directory and [replace the destination name with `rename`](https://man7.org/linux/man-pages/man2/rename.2.html) after the contents are ready. A successful atomic name replacement lets each new open resolve to the old or new file. An already open descriptor remains attached to its original file. The extra file requires space while the old one still exists, and other hard links to the old file keep referring to it. The in-place update preserves that identity. This is a reason to specify *which readers* must switch versions before choosing a protocol. [Lesson 2](/os/editing-and-saving/) develops the publication protocol. Here we retain the in-place design to isolate the effect of losing power.
+
+## Writeback, synchronization and recovery after power loss
+
+Buffered writes can change what readers see while the only updated bytes are in volatile memory. Linux can copy the new prefix into the page cache and mark cached data **dirty**, meaning it requires writeback to its backing store. File size is metadata associated with the file. A successful shrink updates the size used to limit subsequent reads. The filesystem must also arrange to persist enough information to reconstruct that size. A four-byte readback can therefore depend on two recent changes held in RAM.
+
+**Writeback** sends modified data toward storage. Imagine the kernel submitting a block that includes offset 2 to a drive with a volatile write cache. The controller accepts the block and acknowledges the request. In this example the controller has yet to make the new block durable. Even a read that misses the host page cache might get the newest data from the controller. Bypassing one cache does not resolve what happened at the next one.
+
+<Figure
+  src="/images/os/storage/cache.webp"
+  alt="A volatile controller cache holds C while the NAND flash still holds B at the corresponding logical position."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 13.6</strong> The two chips show one logical byte at different stages of a block update. The device can supply C to a reader while power loss would still leave B in flash.</>}
+/>
+
+Consider two executions in which the overwrite and shrink succeed. In both, a fresh reader starting at zero obtains all four bytes of $Y$ and then requests one more byte. Both final reads return zero, confirming end of file. This last check rules out $Z$, which has exactly the same four-byte prefix. In the first, power fails while all changes are still in the host's RAM. No change has reached persistent storage and reopening after recovery gives $X$. In the second, the device has made both updates persistent before power fails and recovery gives $Y$. The editor observed the same system call results through readback. Any rule whose inputs are just those results must give the same answer for both executions. It cannot correctly identify the recovered bytes in both. This argument establishes a limit on the evidence available to the program.
+
+### A recovery model with two independent updates
+
+To see how intermediate versions arise, specify a deliberately small storage machine. It has six persistent byte positions and one persistent length field. Shrinking only changes the field. Old bytes outside the shorter length remain in their positions. Only byte 2 and the length change value in our save. Each of these two updates reaches persistent storage indivisibly, in either order, and the machine can stop between any two updates. Recovery reads the stored length and returns that many leading bytes. There is no journal, corruption or loss of the name in this model.
+
+Let $i$ be 1 if the new byte has persisted and 0 otherwise. Let $j$ be 1 if the new length has persisted and 0 otherwise. Write $\ell_j$ for the recovered byte count. The original length is six bytes and the reduction is two bytes when $j=1$, giving $\ell_j=6-2j$. Define $V_0=X$ and $V_1=Z$, the full six positions with the old or new byte. The recovered sequence $R_{ij}$ is
+
+$$
+R_{ij}=V_i[0:\ell_j].
+$$
+
+| Persisted byte at 2 | Persisted length | Recovered lines | Reason |
+| --- | --- | --- | --- |
+| `42` | 6 | A B C | Neither update persisted |
+| `43` | 6 | A C C | Only the changed byte persisted |
+| `42` | 4 | A B | Only the new length persisted |
+| `43` | 4 | A C | Both persisted |
+
+There are two choices for each independent state, so the table exhausts all $2\times2=4$ combinations. Every row is reachable under the stated rules. For example, process both calls in memory, persist the length first and lose power before the data update. The restored length hides the original last line and the original second line is still present. This gives `A B` even though the editor never displayed that pair.
+
+Change one rule. Require persistence of the changed byte before the shorter length can persist. Now $j\le i$. The row with $i=0$ and $j=1$ disappears. The row with $i=1$ and $j=0$ remains. Ordering prevents one inconsistent result. Making the pair indivisible would impose $i=j$, leaving only the first and last rows. A filesystem with journaling, allocation changes or torn writes requires its own recovery rules. This table proves a result about the specified machine and supplies no exhaustive list of Linux crash outcomes.
+
+### What a successful synchronization adds
+
+The [Linux block layer](https://docs.kernel.org/block/writeback_cache_control.html) distinguishes two constraints for storage with volatile caches. A request with `REQ_PREFLUSH` requires previously completed writes to reach nonvolatile storage before the request starts. A write with `REQ_FUA`, or force unit access, requires its own data to reach nonvolatile storage before the request is reported complete. These constraints apply to different sets of writes.
+
+Suppose the data request has completed into volatile device cache. A later metadata request carrying only the first constraint forces the earlier data out but can itself finish in volatile cache. With only the second constraint, the metadata must persist by its completion but that flag alone gives no such assurance for the earlier data. Combining the constraints in this example establishes both facts at completion. This is an illustration of the interface available to a filesystem. The mapping from a user's two system calls to physical requests depends on the filesystem and device.
+
+The application uses [`fsync`](https://man7.org/linux/man-pages/man2/fsync.2.html) on its file descriptor after all writes **and** the length change have succeeded. A successful return covers the file's modified data and metadata. Even `fdatasync`, which can omit metadata unnecessary for subsequent data retrieval, must cover a size change required to retrieve the file correctly. In our original single-writer case with an already durable name, no earlier I/O errors and a storage stack honoring these guarantees, success establishes $\mathcal R=\{Y\}$ until another modification or a failure outside the model.
+
+Move the synchronization to just before the shrink. It now protects the six-byte $Z$. Let the shrink succeed only in RAM and remove power immediately. The new size disappears and $Z$ returns. Calling the right operation once was insufficient because the operation covered the wrong version. With a newly created or replaced name, the containing directory also needs synchronization to establish that name's persistence on Linux. A successful [`close`](https://man7.org/linux/man-pages/man2/close.2.html) alone gives no equivalent guarantee.
+
+If `fsync` reports an I/O error, the editor has lost the basis for claiming successful persistence. An error also gives no proof that the old version is intact. Keep the source, signal the failure and arrange a verified new save to reliable storage. Blindly clearing the error and synchronizing again cannot by itself reconstruct missing data. In contrast, if only the **editor process** dies after a completed shrink, a healthy running kernel still has the live file and can continue writeback. Restarting the process tests that much narrower failure condition.
+
+## Saving a snapshot while editing continues
+
+The proof of the overwrite loop used one constant $Y$. An interactive editor must enforce that premise if it lets a user type during the save. A **snapshot** fixes both the sequence and its length at an identifiable instant. The editor can make one by briefly excluding edits, copying the logical bytes into independent storage, recording the length and releasing the exclusion. The save then reads only the fixed copy. Merely copying a pointer and length leaves the pointed-to bytes open to modification.
+
+Consider a broken implementation that lets an edit run **between** two calls. The save first writes the two bytes `41 0A` of $Y$. The user then replaces the entire two-line document in one edit with `42 0A 44 0A`, the lines `B D`. The save fetches indices 2 and 3 from the current buffer and writes `44 0A`. After a successful shrink and synchronization, the recovered file reads `A D`. The only two versions in the editor during this save were `A C` and `B D`. Each operation on the file succeeded. The application assembled the wrong input before the filesystem had a chance to preserve it.
+
+### Binding a completion to the right edit
+
+Give each committed edit a distinct integer generation. Advance the generation once for a complete change under the same exclusion that protects snapshot capture. Let $g$ be the current generation, $p$ the generation pinned by the save and $c$ the generation most recently confirmed durable for this destination. Assume identifiers never repeat while they can still be referenced. Serialize saves to this destination through completion, keep the single-writer assumption and invalidate the confirmation if a save can have disturbed the file without completing. A separate pending flag records whether an in-place save is underway.
+
+Start with generation 0 loaded from $X$ and $c=0$. Deleting the middle line makes $g=1$. Save captures $p=1$ and $Y$, sets pending and begins writing. Now change only `C` to `D` in the editor. The new current generation is 2. The snapshot's byte at index 2 remains `43` while the editor has `44`.
+
+<Figure
+  src="/images/os/storage/snapshot.webp"
+  alt="The snapshot has A and C while the live editor has A and D, with C and D marked for comparison."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 13.7</strong> The save owns the version on the left. A successful completion for C cannot certify the later D in the editor.</>}
+/>
+
+The save completes successfully. Under the editor's lock, set $c=p=1$ and clear pending. The display is at $g=2$. A close operation must preserve or explicitly ask about that newer edit. Assigning $c=g$ on completion would give $c=2$ and make it appear safe to discard `D`. The system call has no way to catch this error because its input contained `C`.
+
+A sufficient rule for displaying **saved** is that there is no pending save, the confirmation is valid and $g=c$. To prove it, successful confirmation ties the durable file to the bytes of generation $c$. Serialization excludes an older save still capable of modifying the destination. No outside writer can change it. Generation equality then identifies the exact same immutable contents in the current editor. The rule is conservative. Undo the change to `D` in a new generation 3. Its bytes again equal $Y$, but $3\ne1$. An exact comparison against a retained confirmed snapshot can recognize the equality. It must check both length and all potentially unequal bytes.
+
+A small wrapping identifier can break even the sufficient direction. Suppose identifiers alternate between 0 and 1. Start at confirmed 0 with $X$, edit to $Y$ at 1 and change `C` to `D` at 0. There is no pending save. The identifiers now agree even though the lengths are four and six. Reuse is safe only when no earlier use can still participate in a comparison, or when some additional check distinguishes them.
+
+Removing serialization breaks a different premise. An old save of `A C` can pause before writing. A newer save of `A D` can finish completely, after which the old one resumes and makes `A C` durable. Ignoring the old completion message would leave the screen claiming `A D` is saved. The destination itself has already changed. Enforcing the order of destination updates is essential even when the user interface processes every notification correctly.
+
+### The memory cost of a stable source
+
+For a flat document with $N$ valid bytes, a full snapshot needs another $N$ payload bytes until the save releases it. It also requires reading and copying $N$ bytes while excluding edits in the simple design. Holding the editor lock throughout synchronous saving avoids that extra allocation but makes the next edit wait through storage synchronization. For the four-byte example the full snapshot costs just four extra payload bytes. For a large file the choice matters.
+
+As an alternative, divide an aligned, positive-length document into fixed $P$-byte pages. Retain references to the original pages and copy a page on the first subsequent modification while the snapshot still needs it. For one outstanding snapshot and fixed-length edits, let $d_s$ count distinct pages modified during the save and $B_s$ count extra payload bytes allocated for those private copies. The subscript $s$ here identifies the snapshot. With whole-page copies and no reclamation during the interval,
+
+$$
+B_s=d_s P,\qquad
+0\le d_s\le \left\lceil N/P\right\rceil.
+$$
+
+The ceiling rounds up because even one byte in the final page needs a page. For $N=1{,}048{,}576$ bytes and $P=4096$ bytes there are 256 pages. One hundred replacements within a single page require one 4096-byte copy. One hundred replacements on different pages require $100\times4096=409{,}600$ bytes. Touch every page and the copies reach the full 1 MiB (1,048,576 bytes). This accounting omits references, page tables and allocation overhead. The suffix move from the deletion algorithm can dirty many pages for a two-byte edit near the beginning. Using the number of keystrokes to predict this cost would miss the role of the data structure.
+
+## Cache capacity, reuse and the cost of keeping copies
+
+A stable snapshot preserves a version. A read cache preserves access to recently used data so that a later request can avoid fetching it again. These two kinds of memory can compete even though their correctness conditions differ. A clean cached file page can be discarded if it can be reconstructed from the same backing data. Discard the only unsaved copy of $Y$ while $F=X$ and fetching the page again produces $X$. The page cache can perform its job perfectly while the edit is lost.
+
+To quantify the benefit of reuse, consider a read-only workload on three full blocks of a larger file. For this workload `A`, `B` and `C` label **block identities** at offsets 0, 4096 and 8192. Each block is 4096 bytes. A reader requests them in that order four times, one request at a time. An initially empty cache has $K$ slots for whole blocks. A hit moves the block to the most recently used position. A miss fetches the requested block, first evicting the least recently used resident if every slot is occupied. This exact least recently used (LRU) policy is our analytical model. Linux's page cache need not follow this policy.
+
+<Figure
+  src="/images/os/storage/capacity.webp"
+  alt="Two cache slots contain blocks B and C. Three slots contain A, B and C with A emphasized."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 13.8</strong> Each cell represents one block. After the first pass only the larger cache can supply the next A without fetching it again.</>}
+/>
+
+After the first three misses the two-slot cache contains `B C`, oldest first. The next `A` evicts `B` and leaves `C A`. The next `B` evicts `C` and leaves `A B`. The next `C` evicts `A` and restores `B C`. Each later cycle begins in the same state, so all twelve requests miss. With three slots the first pass leaves `A B C`. Reading `A` moves it to the newest position, leaving `B C A`. After `B` and `C` the order is again `A B C`. There are three misses and nine hits.
+
+**Deriving the hit condition.** Immediately after using a block it is first in order of decreasing recency. Each distinct other block used before its next request takes one position ahead of it. Repeating one of those other blocks only rearranges the blocks ahead. Let $D$ count the distinct other blocks since the last use. The requested block would have rank $D+1$ in an unlimited recency list. The cache keeps the first $K$ entries of that list because each insertion beyond capacity discards exactly the last resident. Hence a reuse hits precisely when
+
+$$
+D+1\le K.
+$$
+
+First references always miss in the empty cache. In the repeating three-block sequence $D=2$ on every reuse. Increasing capacity from 8192 to 12,288 bytes crosses the threshold for every one of the nine reuses. Reorder the same twelve requests as four consecutive uses of `A`, then four of `B`, then four of `C`. Now $D=0$ for every reuse and even one slot suffices for nine hits. The number of distinct blocks in the whole run did not change.
+
+### A latency model with an explicit break-even condition
+
+Let $n_r$ be the number of requests and $m_r$ the number of misses, including compulsory first accesses. The subscript $r$ labels counts for this read workload. Let $t_h$ be the time in microseconds for the work common to every cached request, including lookup and delivery of a resident block. Let $t_f$ be the extra time per miss for obtaining and installing a block, and $t_b$ the full time per request along a path that bypasses this cache. Assume constant costs, no overlap, no prefetching, no dirty evictions and identical delivered bytes. These are illustrative parameters, independent of any particular drive.
+
+For total times $T_c$ using the cache and $T_b$ bypassing it, charge every request the common cost and only the misses the extra cost. The bypass path has one charge per request.
+
+$$
+T_c=n_r t_h+m_r t_f,
+$$
+
+$$
+T_b=n_r t_b.
+$$
+
+Take $t_h=2$, $t_f=80$ and $t_b=81$, all in microseconds. For two slots the time is $12\times2+12\times80=984$ microseconds. With three slots it falls to $24+3\times80=264$ microseconds. Bypass takes $12\times81=972$ microseconds. The extra slot saves nine fills, or $9\times80=720$ microseconds. Two slots actually add twelve microseconds over bypass because every request pays the miss path's one extra microsecond.
+
+For $n_r>0$ define the miss fraction $\rho=m_r/n_r$. Dividing both total times by the request count gives a mean cached cost of $t_h+\rho t_f$ and a bypass cost of $t_b$. Subtract the common cached cost and divide by the positive fill cost to obtain the condition for a strict time saving.
+
+$$
+\rho < \frac{t_b-t_h}{t_f}.
+$$
+
+Both sides are dimensionless. The threshold here is $79/80=0.9875$. A miss fraction of 1 exceeds it and $3/12=0.25$ falls below it. If bypass already costs at most $t_h$, the right side is nonpositive and even a perfect hit rate cannot provide a strict saving under these assumptions. If several fills run concurrently, summing their individual delays no longer predicts elapsed time. The miss count remains useful, but the timing calculation requires a schedule of overlapping operations.
+
+The snapshot calculation now gives a concrete resource tradeoff. Suppose exactly three 4096-byte frames are available for a read cache and **additional** snapshot copies together. All other memory is already reserved. A single private copy occupying one frame throughout the twelve reads leaves two slots. With the cyclic order it adds 720 microseconds of modeled read time. With the grouped order it adds zero. Neither calculation includes the time to make the copy itself. The cost of protecting an unsaved edit depends partly on which other accesses have to give up memory.
+
+### Reconstructing the original save
+
+Return to the six-byte file. Use the in-place protocol, no further edits and the two-update recovery model. The last column lists possible recovered lines given the calls so far and no observations of background persistence. Each letter stands for a letter followed by its line feed.
+
+| Last completed action | Editor | Fresh read | After power loss |
+| --- | --- | --- | --- |
+| Load six bytes | A B C | A B C | A B C |
+| Move two bytes and reduce the editor length | A C | A B C | A B C |
+| Overwrite the four-byte prefix | A C | A C C | A B C or A C C |
+| Set the file length to four | A C | A C | A B C, A C C, A B or A C |
+| Synchronize successfully | A C | A C | A C |
+
+The repeated `C` is the original file suffix. The first `C` is the one copied from address 34, moved to 32 and written to file offset 2. Setting the file length removes the suffix from a fresh read. Synchronization establishes that both the changed byte and the shorter length survive the specified interruption. The same two letters on screen were compatible with every row after the first.
+
+Our example made each letter occupy one byte. The next lesson returns to `41 EB B4 84`. Put the first byte at address 100 and a read starting at 102 obtains `B4 84`. Those bytes can be an exact copy of the requested file range even though the first byte of the second character is missing. We will connect the file name, byte offsets, addresses and character boundaries needed to interpret that result.
