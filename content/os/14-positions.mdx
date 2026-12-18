@@ -1,0 +1,293 @@
+---
+title: "UTF-8 File Offsets and Memory Addresses"
+slug: utf-8-file-offsets-and-memory-addresses
+lessonNumber: 14
+date: 2026-12-18
+summary: "Locate a Korean syllable in a four-byte file. Derive the exact byte range to read, recover a split character and see how two successful reads can produce a different, perfectly valid syllable."
+---
+
+A **file offset** counts bytes from the beginning of a file. A **memory address** identifies a location in a particular address space. A text editor needs both to retrieve a character by its position in a document. In UTF-8 a scalar’s byte offset equals the sum of the encoded widths of all preceding scalars. An editor can compute that sum or look it up in an index. We will derive that calculation, prove when a byte range decodes independently and show why even a successful decode can return a character that was never in the document.
+
+Take a four-byte file. An editor copies it to consecutive addresses beginning at 100. The first character is `A`. A request for the second character should fetch three bytes starting at 101. Starting at 102 gets two correct bytes, yet leaves **fifteen different three-byte characters** consistent with the result. We can calculate that number exactly.
+
+## The file name, the text and the encoded length
+
+The name `label.txt` is a component of a path. Suppose that opening it relative to the editor's current directory succeeds and identifies an ordinary file. We stipulate UTF-8 as the encoding. Its entire content is a capital Latin A followed by the Korean syllable *bom*, meaning spring. There is no byte order mark, trailing line feed or string terminator. Each of those would occupy additional space if written into the file.
+
+<Figure
+  src="/images/os/positions/file.webp"
+  alt="The file label.txt displays A followed by the Korean syllable bom. Beneath it are 41 and the group EB B4 84."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 14.1</strong> The name identifies a directory entry. The first byte encodes A and the three shaded bytes together encode the second scalar.</>}
+/>
+
+To give “second character” a precise meaning, let the editor's command select one **Unicode scalar value**. Scalars are the code points from `U+0000` through `U+10FFFF` excluding the surrogate range `U+D800` through `U+DFFF`. In this spelling the two scalars are `U+0041` and `U+BD04`. A cursor that moves by grapheme clusters, the units commonly used to approximate user-perceived characters, also takes two steps here. Later we will change the spelling without changing those two steps.
+
+[Lesson 11](/os/characters-and-encodings/) derived the UTF-8 bit patterns. We need their widths and the exact bytes, so work forward from the scalar numbers once. All byte values in the illustrations are hexadecimal. Positions and counts are decimal. The number `0x41` fits in seven bits and occupies the single byte `41`. The number `0xBD04` is 48,388 in decimal. It lies in the three-byte range. The pattern `1110xxxx 10xxxxxx 10xxxxxx` has room for four, six and six payload bits, respectively.
+
+Each six-bit field can hold 64 distinct values. Divide by 64 and keep the remainder to extract the low field. Do it again on the quotient to get the middle field.
+
+$$
+\begin{aligned}
+48{,}388 &= 756\cdot64 + 4,\\
+756 &= 11\cdot64 + 52.
+\end{aligned}
+$$
+
+The three payloads in file order are 11, 52 and 4. Adding the fixed prefix bits gives `0xE0 + 11 = 0xEB`, `0x80 + 52 = 0xB4` and `0x80 + 4 = 0x84`. Addition is safe here because each payload fits entirely below the fixed bits. The [UTF-8 grammar in RFC 3629, section 4](https://www.rfc-editor.org/rfc/rfc3629.html#section-4) permits both of these continuation bytes after `EB`.
+
+The logical file length is now determined. One byte for `A` plus three for *bom* gives four bytes. Renaming the file to `a` can shorten the path string while leaving all four bytes intact. Adding a line feed changes the length to five without changing the name. Neither calculation tells us the allocation occupied on a particular storage device. A count of four requests the entire file from offset zero, though the call can return fewer bytes.
+
+## Translating a returned file range into addresses
+
+Consider a Linux program that uses [`pread(fd, buf, count, offset)`](https://man7.org/linux/man-pages/man2/pread.2.html) on this file. The integer `fd` identifies an open file description through the calling process's descriptor table. The pointer `buf` identifies the first writable byte of the destination. The last two arguments specify a requested byte count and a starting file offset. An explicit offset makes repeated requests independent of the open file description's current file position. The call leaves that position unchanged.
+
+Use a byte-addressed model with a destination of capacity $C$ bytes. Let $b$ denote the address of its first byte, $f$ the starting offset and $n$ the requested number of bytes, with $0\le n\le C$. Assume all arguments and arithmetic are representable. The small addresses stand for positions in an example address space. A real buffer must be allocated and writable in the process.
+
+Suppose the call succeeds and returns $m$ bytes, with $0\le m\le n$. Fix the file contents for now. Write $F[x]$ for the byte at file offset $x$ and $M[a]$ for the byte at memory address $a$ just after the transfer. For each integer displacement $d$ in bytes from the start of the transfer, the copy establishes
+
+$$
+\begin{aligned}
+M[b+d] &= F[f+d],\\
+0 &\le d < m.
+\end{aligned}
+$$
+
+For a file byte at $x$, subtract $f$ to recover its displacement and add $b$ to locate the copy. Conversely, subtract $b$ from an address $a$ and add $f$ to recover its file offset.
+
+$$
+\begin{aligned}
+a &= b+(x-f),\\
+x &= f+(a-b).
+\end{aligned}
+$$
+
+The domains matter. The first rule covers $f\le x<f+m$, the second covers $b\le a<b+m$. In the interval notation $[u,v)$ the left endpoint is included and the right endpoint excluded. This gives exactly $v-u$ byte positions and lets adjacent transfers share an endpoint without duplicating a byte.
+
+<Figure
+  src="/images/os/positions/coordinate.webp"
+  alt="Offsets 0 through 3 align with addresses 100 through 103. The byte B4 at offset 2 is highlighted at address 102."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 14.2</strong> The two scales refer to one completed copy. Starting two bytes into this buffer skips both A and the leading byte of the syllable.</>}
+/>
+
+Set $f=0$, $b=100$ and $n=m=C=4$. File offset 2 becomes address $100+(2-0)=102$. The inverse returns $0+(102-100)=2$. Address 103 holds the final byte. Address 104 marks the end of the range and supplies no byte in this transfer. Reading two bytes from address 102 now yields `B4 84`. Equivalently we could issue a separate `pread` starting at file offset 2 with count 2. If its destination starts at 100 and it returns two bytes, `B4` is now at **100**. The same offset has acquired a different address in a different copy.
+
+A short successful read changes the domain itself. Suppose a reused buffer contains `00 00 95 88` and the request from offset zero returns only two of the four bytes. The destination now contains `41 EB 95 88`. The last two addresses are within capacity, yet neither belongs to the returned range. Passing four bytes to a decoder would give a valid but incorrect result that we will calculate below.
+
+To fill the buffer, advance the offset and destination by the **returned** count. The next request uses file offset 2, destination 102 and count 2. A further return of one moves those arguments to 3, 103 and 1. A zero return on a positive request at end of file leaves the intended four-byte transfer incomplete. A return of `-1` reports an error and cannot be added to the completed count. In each successful step the prefix already obtained remains intact and the next byte goes exactly after it. That invariant explains both advances.
+
+## Computing scalar boundaries from byte widths
+
+The transfer rule locates a byte once its offset is known. To find the offset from a text selection, let $N$ count the scalars in a fixed, well-formed UTF-8 file. Number them from zero. Write $w_i$ for the encoded width in bytes of scalar $i$, where $0\le i<N$. Let $p_i$ count the bytes preceding scalar $i$ and let $p_N$ denote the total length. Concatenating one more encoding appends exactly its width, so
+
+$$
+\begin{aligned}
+p_0 &= 0,\\
+p_{i+1} &= p_i+w_i,\\
+p_i &= \sum_{j=0}^{i-1} w_j .
+\end{aligned}
+$$
+
+The sum runs over earlier scalar indices $j$ and is zero when there are none. Each width is between one and four bytes inclusive. Consequently the offsets increase strictly. Each boundary has a unique index from 0 through $N$. Index $N$ marks the end. A byte position inside a multibyte encoding has no boundary index. Here $w_0=1$ and $w_1=3$, so the boundary offsets are 0, 1 and 4.
+
+<Figure
+  src="/images/os/positions/cuts.webp"
+  alt="Heavy lines mark offsets 0, 1 and 4 around 41 and EB B4 84. Thin dividers separate the bytes within the syllable."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 14.3</strong> The numbers label cuts between bytes. Offset 4 ends the second scalar even though the last byte has offset 3.</>}
+/>
+
+The selection from scalar index $i$ up to but excluding index $j$ occupies $[p_i,p_j)$. Its length is $p_j-p_i$ bytes because the first $i$ scalar encodings appear in both prefix sums and cancel. For $i=1$ and $j=2$ this gives $[1,4)$, length three. A single transfer contains everything needed exactly when
+
+$$
+f\le p_i\quad\text{and}\quad p_j\le f+m
+$$
+
+for a nonempty selection. With the complete copy above, the first address is $100+(1-0)=101$. The exclusive end is $100+(4-0)=104$. With the short first read, $f+m=2$, so the second condition fails even though the first byte is present.
+
+**Boundary criterion.** A nonempty contiguous slice of a well-formed UTF-8 file is itself well-formed UTF-8 exactly when both ends are scalar boundaries. Here “itself” means decoded from the initial state with the end of the slice treated as final input.
+
+To prove sufficiency, take the complete scalar encodings between the two boundaries. Concatenating them gives precisely the requested bytes and a complete parse. For necessity, an interior start would expose a continuation byte, whose first two bits are `10`. No UTF-8 scalar begins that way. Once the start is aligned, each leading byte fixes the width of the next encoding. A decoder therefore reaches exactly the original successive boundaries. If the slice ends inside the next encoding, the required continuation bytes run out. There is no alternative shorter parse.
+
+Count the possibilities to check the scope of the statement. A four-byte file has five cuts including the one at the end. To form a nonempty range, choose two distinct cuts and use the smaller as the start. There are $5\cdot4/2=10$ choices, with division by two removing the two orderings of each pair. Only $3\cdot2/2=3$ pairs use boundary cuts exclusively. They select `A`, *bom* or both. Of the seven failures, $[1,3)$ starts correctly but lacks `84`, whereas $[2,4)$ ends correctly but lacks `EB`.
+
+The nonempty assumption is essential. The slice $[2,2)$ decodes to the empty string just like $[1,1)$. A successful empty decode gives no evidence that offset 2 is a suitable insertion point. Inserting the ASCII byte `58` there would produce `41 EB 58 B4 84`. The decoder following `EB` needs a continuation and instead finds `58`.
+
+## How much information survives at address 102
+
+The final two bytes preserve twelve payload bits. Suppose we know the missing scalar occupies exactly three bytes and ends at offset 4, but the leading byte has been discarded. Remove the prefix `10` from each continuation. The payloads in `B4 84` are 52 and 4. The first of these lies six bits above the second, giving a known low part of $52\cdot64+4=3{,}332$.
+
+Let $h$ be the unsigned value of the four unknown payload bits in the leading byte, so $0\le h\le15$. The candidate scalar number $s$ has those bits above the twelve known bits. Shifting left by twelve multiplies by $2^{12}=4{,}096$, hence
+
+$$
+s = 4{,}096h + 3{,}332.
+$$
+
+For `EA`, $h=10$ gives $40{,}960+3{,}332=44{,}292$, or `U+AD04`. For `EB`, $h=11$ gives $45{,}056+3{,}332=48{,}388$, or `U+BD04`. Even restricting the text to Hangul syllables leaves both possibilities.
+
+<Figure
+  src="/images/os/positions/ambiguous.webp"
+  alt="EA B4 84 encodes U+AD04 and EB B4 84 encodes U+BD04. Only the first byte differs."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 14.4</strong> Both encodings agree at addresses 102 and 103. Changing the leading payload by one changes the scalar number by 4,096.</>}
+/>
+
+There are sixteen possible four-bit patterns. The grammar rules out one for this suffix. With `E0`, the second byte must be at least `A0` to prevent an overlong encoding of a value below `U+0800`. Here `B4` passes. With `ED`, the second byte must be at most `9F` to exclude surrogates. Here `B4` fails, and substituting $h=13$ gives `U+DD04`, inside the forbidden range. Every other three-byte lead accepts `B4` followed by `84`. Thus **15** distinct scalar values survive all checks. Changing `B4` to `80` reverses which exceptional lead fails. The minimum three-byte encoding would be violated by `E0 80 84`, which would otherwise encode the number 4.
+
+A decoder that has already consumed `EB` has additional state. It holds an accumulator initialized to 11, a count of two required continuations and the permitted range `80` through `BF` for the next byte. Appending each validated six-bit payload multiplies the accumulator by 64 and adds that payload. On `B4` the accumulator becomes $11\cdot64+52=756$ with one byte outstanding. On `84` it becomes $756\cdot64+4=48{,}388$ with zero outstanding. Only now can the decoder emit the scalar.
+
+Saving only the number of outstanding bytes would lose the distinction between `EA` and `EB`. Saving only the accumulator and count also requires the implementation to enforce the special range checks, either as it consumes the bytes or by equivalent checks on the final value and its width. The bytes at 102 and 103 are sufficient to **continue** this particular decode because the missing information came from address 101 earlier.
+
+## Finding the smallest decodable range
+
+A search engine may report the byte interval of a match while a preview needs every scalar that intersects it. Suppose we have access to a validated, unchanged UTF-8 source and a nonempty match $[\ell,r)$, with endpoints measured in bytes and $0\le\ell<r\le p_N$. Let $P$ be the set of boundary offsets computed above. Choose $L$ as the greatest boundary no later than the match start and $R$ as the least boundary no earlier than its end.
+
+$$
+\begin{aligned}
+L &= \max\{p\in P\mid p\le\ell\},\\
+R &= \min\{p\in P\mid p\ge r\}.
+\end{aligned}
+$$
+
+Here $p$ ranges over byte offsets in $P$. Zero and the file length belong to $P$, so both extrema exist. Every independently decodable range covering the match must start at or before $L$ and end at or after $R$ by the boundary criterion. The range $[L,R)$ itself works, which proves it is the unique smallest one by inclusion.
+
+<Figure
+  src="/images/os/positions/recover.webp"
+  alt="The top selection encloses B4 84. The lower selection extends left by one shaded byte to enclose EB B4 84."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 14.5</strong> Expanding the match to the nearest enclosing boundaries recovers the syllable. The added byte belongs in the preview and lies outside the original match.</>}
+/>
+
+For $[2,4)$ the boundary set is $\{0,1,4\}$, so $L=1$ and $R=4$. If the two original bytes are still available, one additional byte at file offset 1 completes the preview. For $[2,3)$ the same preview requires a byte on each side. A different command that exports **only whole scalars contained in** $[2,4)$ must return no text at all. The syllable begins before the match and the Latin letter ends before it. An exact byte export would return the two original bytes. The choice of operation determines whether enlarging the range is allowed.
+
+The complete boundary table is optional. In a known valid source, inspect the byte at the left endpoint. While it is a continuation, step back one byte. This stops at the lead of the containing scalar. At the right endpoint, stop immediately at end of file. Otherwise, while the byte there is a continuation, advance to the next position, again respecting end of file. The first position after the run of continuations is the next boundary.
+
+Every scalar occupies at most four bytes. An interior cut can therefore be at most three bytes away from the boundary in either direction. Let $E$ count the extra bytes included in the preview. Subtract the original match length from the preview length and group the added bytes by side.
+
+$$
+\begin{aligned}
+E &= (R-L)-(r-\ell)\\
+&=(\ell-L)+(R-r)\\
+&\le 3+3=6.
+\end{aligned}
+$$
+
+The bound is attainable. Take two consecutive four-byte scalars with boundaries 0, 4 and 8. A match $[3,5)$ includes the last byte of the first and the first byte of the second. Its two bytes expand to eight. This counts **included bytes**. Examining a lead just beyond the match to establish a boundary can require a lookahead byte that the preview never includes. A short read can require another call. Neither the number of calls nor the device traffic is bounded by that six-byte calculation.
+
+Remove the validity premise and even `EB 41 84` defeats the procedure. Starting at `41` looks locally plausible, yet the preceding `EB` could never have been followed by `41` in valid UTF-8. A reader accepting arbitrary input must validate the relevant encoding and decide how to report failures. Looking for runs of continuation bytes alone cannot certify the source.
+
+**Changing the selection unit.** Use the [Unicode Hangul decomposition algorithm](https://www.unicode.org/versions/Unicode17.0.0/core-spec/chapter-3/#G56669) to spell *bom* with a leading consonant, vowel and trailing consonant. The syllable's index from `U+AC00` is `0xBD04 - 0xAC00 = 0x1104`, or 4,356. There are 21 vowel choices and 28 trailing positions per vowel, including the empty ending. Dividing by $21\cdot28=588$ gives leading index 7 with remainder 240. Dividing 240 by 28 gives vowel index 8 and trailing index 16. Adding these indices to the three bases `U+1100`, `U+1161` and `U+11A7` yields `U+1107`, `U+1169` and `U+11B7`.
+
+Each of these three jamo occupies three bytes. With the initial `A`, the scalar boundaries become 0, 1, 4, 7 and 10. Under the [default extended grapheme cluster rules GB6 and GB7](https://www.unicode.org/reports/tr29/#Grapheme_Cluster_Boundary_Rules), the leading consonant stays with the vowel and the vowel stays with the trailing consonant. The cursor boundaries are 0, 1 and 10. A match $[4,7)$ is already a complete scalar but the full cluster needs $[1,10)$. A cursor operating on clusters must use the segmentation rules. In general a base can have arbitrarily many combining marks, so the six-byte bound cannot be transferred to clusters.
+
+## Reading two versions through the same path
+
+So far every calculation has used one fixed sequence of bytes. Linux gives a useful way to isolate the effect of changing this assumption. A successful [`open`](https://man7.org/linux/man-pages/man2/open.2.html) associates a descriptor with an open file description. A later [`rename`](https://man7.org/linux/man-pages/man2/rename.2.html) can atomically replace the directory entry at the destination while existing descriptors referring to the old file continue to work.
+
+Assume a local filesystem, a single directory and two fully written files. The first, `label.txt`, contains `41 EB B4 84`. The second, `next.txt`, contains `41 EC 95 88`. Its second scalar is `U+C548`. Both files have length four and both have exactly the boundary set $\{0,1,4\}$. No process modifies either file's contents during the following sequence.
+
+1. The reader opens `label.txt` and obtains a descriptor for the first file. It requests two bytes at offset 0 and receives `41 EB` at addresses 100 and 101.
+2. The writer successfully renames `next.txt` over `label.txt`. Subsequent lookups of that name find the second file.
+3. The reader opens `label.txt` again. Through this new descriptor it requests two bytes at offset 2 and receives `95 88` at addresses 102 and 103.
+
+<Figure
+  src="/images/os/positions/splice.webp"
+  alt="The prefix 41 EB from the first file and suffix 95 88 from the second file combine into 41 EB 95 88."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 14.6</strong> The heavy divider marks the change of source. The decoder accepts the result because the second file supplies legal continuations for the first file’s lead.</>}
+/>
+
+Both requests returned their full counts. The assembled buffer has the expected length, a legal boundary at offset 1 and a complete three-byte encoding thereafter. The leading payload of `EB` is 11. The tails `95` and `88` contribute 21 and 8. Applying the same recurrence gives
+
+$$
+\begin{aligned}
+11\cdot64+21 &= 725,\\
+725\cdot64+8 &= 46{,}408.
+\end{aligned}
+$$
+
+That is `U+B548`. The first file gives `U+BD04`. The second uses `EC`, whose leading payload is 12, and therefore gives $46{,}408+4{,}096=50{,}504$, or `U+C548`. The assembled result belongs to neither version. This is also the value formed earlier by a short read into a reused buffer. In that case the return count exposed the problem. Here the two counts are correct and the decoder has no evidence of the change.
+
+Keep the first descriptor open and use it for the second call instead. Under the stated replacement protocol the suffix is now `B4 84`, because the old object is still the one referenced. This guarantee depends on writers leaving that object alone. If a writer updates the same object in place to `41 EC 95 88` between the calls, the original descriptor can yield `95 88` on the second read. A stable descriptor preserves file identity across replacement. To preserve contents as well, the application can require immutable published files or have all participants use a lock covering the entire multi-call read and every conflicting write.
+
+There are three distinct lifetimes here. The bytes in the reader's private buffer remain available while it retains that allocation and leaves them intact. The old file remains accessible through its open descriptor after the directory entry changes. Recovery after power loss depends on the save and synchronization protocol discussed in [Lesson 13](/os/working-memory-and-persistent-storage/). The replacement experiment observes name resolution in a running system and supplies no evidence that a particular directory entry has reached persistent storage.
+
+## Updating offsets after an insertion
+
+An edit in private memory creates the same need to identify a version. Start again with the original four bytes at address 100. The editor now has six writable bytes of capacity, a logical length of four bytes and a separately stored count of two scalars. Insert the cent sign, `U+00A2`, immediately after `A`. Its scalar number is $162=2\cdot64+34$, so the two-byte pattern `110xxxxx 10xxxxxx` produces `C2 A2`.
+
+<Figure
+  src="/images/os/positions/edit.webp"
+  alt="The original bytes 41 EB B4 84 become 41 C2 A2 EB B4 84. Braces identify the unchanged three-byte suffix."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 14.7</strong> Inserting one scalar moves the syllable two bytes to the right. The first byte of the syllable is now at offset 3.</>}
+/>
+
+The original suffix occupies addresses 101 through 103 and must end up at 103 through 105. Address 103 belongs to both intervals. An in-place loop can copy from high addresses down. First copy `84` from 103 to 105, then `B4` from 102 to 104, then `EB` from 101 to 103. Each store goes above every source address still waiting to be read. This proves that every later load in the loop sees the original byte. Finally write `C2` at 101 and `A2` at 102.
+
+Changing the direction breaks the invariant. The first forward copy stores `EB` from 101 into 103. The second copies `B4` to 104. The third reads the overwritten byte at 103 and copies `EB` into 105. After insertion the sequence is `41 C2 A2 EB B4 EB`. The final `EB` cannot serve as the last continuation. Sufficient capacity and correct endpoint arithmetic alone did not protect the source.
+
+Assume the backward copy and exclusive access to the editor state. Let $t$ be the insertion offset in bytes, $q$ the number of new bytes, and $x$ the offset of an **existing byte** before insertion. Its new offset $x'$ follows from how many new bytes precede it.
+
+$$
+x' =
+\begin{cases}
+x & x<t,\\
+x+q & x\ge t.
+\end{cases}
+$$
+
+Here $t=1$ and $q=2$. The original byte at offset 0 stays at 0. The original bytes at 1, 2 and 3 move to 3, 4 and 5. The new widths are 1, 2 and 3, giving boundaries 0, 1, 3 and 6. A selection that follows the original syllable must now cover $[3,6)$. Reusing $[1,4)$ would include `C2 A2 EB` and fail decoding. Recomputing the width at the old start would give $[1,3)$, a completely valid cent sign. Both strategies lose the selected syllable.
+
+A cursor at the insertion boundary has two legitimate outcomes. A cursor attached to the end of `A` can remain at offset 1. A cursor attached to the beginning of *bom* must move to 3. The update rule for existing bytes cannot decide which attachment the editor intends. It needs an explicit rule for positions exactly at the edit.
+
+For a contiguous buffer with logical length $B$ bytes, moving the suffix copies $B-t$ bytes. Inserting the payload writes another $q$ bytes. Here the loop makes three byte loads and three byte stores, followed by two payload stores. These are counts for this bytewise algorithm. With only four bytes of capacity, the required six would exceed the allocation. A separate allocation can instead receive the prefix, inserted bytes and suffix in order, writing all six destination bytes and potentially changing the base address.
+
+The editor must also store the new logical length, $4+2=6$ bytes, and scalar count, $2+1=3$. An unsaved edit changes neither the four-byte file nor its name. A fresh read at file offset 1 still returns `EB` even though address 101 now holds `C2`. The copy equation was a statement about the instant after the transfer. The edit has ended that correspondence.
+
+## Indexing variable-width text for repeated lookups
+
+A selection by scalar index requires a prefix sum even when the bytes are already in memory. Scanning from the beginning to compute $p_i$ visits $i$ earlier widths. A table of all $N+1$ offsets, including the end, reduces that work to one indexed load. An intermediate design stores one offset every $k$ scalars, where $k$ is a positive integer. Assume validated, immutable text and offsets that fit the chosen integer type.
+
+For a target scalar index $0\le i<N$, write $i=gk+u$ by integer division. Here $g=\lfloor i/k\rfloor$ counts complete groups of $k$ scalars, and the remainder $u=i-gk$ counts earlier scalars within the target group. The floor rounds down. Store the boundary $p_{gk}$ in table entry $T[g]$. Split the sum at that boundary to get
+
+$$
+\begin{aligned}
+p_i &= T[g]+\sum_{j=gk}^{i-1}w_j,\\
+0 &\le u < k.
+\end{aligned}
+$$
+
+The table is indexed by group number. Its entries contain **byte offsets**. Read the stored offset. If the remainder is zero, that is the answer. Otherwise inspect the lead there to obtain the first width, then advance by that width. After each step the running offset is the boundary for one more scalar. Induction on the number of steps gives $p_i$ after exactly $u$ advances, at most $k-1$. This locates a start. Decoding the target itself still requires its bytes.
+
+<Figure
+  src="/images/os/positions/index.webp"
+  alt="Eight scalar widths alternate between 1 and 3. Byte offsets 0, 8 and 16 are stored, and the fifth and sixth widths are shaded."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 14.8</strong> Each cell represents one scalar. From the middle entry, add the two shaded widths to reach byte offset 12 for scalar index 6.</>}
+/>
+
+Repeat our original two-scalar text four times. For $k=4$ the table holds $T[0]=0$, $T[1]=8$ and $T[2]=16$. To locate scalar index 6, divide 6 by 4. The quotient is 1 and the remainder 2. Starting at offset 8, the next width is 1, advancing to 9. The following width is 3, advancing to 12. The target is `A` at offset 12. In a complete copy beginning at address 100 it occupies address 112. In a copy beginning at the same address but read from file offset 8 it occupies address $100+(12-8)=104$.
+
+For a concrete space comparison, let $N=1{,}048{,}576$ scalars and allocate eight bytes per offset. Include the zero entry, and store the end in the sampled table only if its index is a multiple of $k$. Then the space $S$ in bytes for table entries alone is
+
+$$
+S=8\left(\left\lfloor N/k\right\rfloor+1\right).
+$$
+
+With $k=1$, the full table costs $8\cdot1{,}048{,}577=8{,}388{,}616$ bytes. With $k=256$, it costs $8\cdot4{,}097=32{,}776$ bytes and takes at most 255 width advances per start. Because this $N$ is divisible by 256, a uniform choice among the $N$ scalar starts gives every remainder from 0 through 255 equally often. Pairing 0 with 255, 1 with 254 and so on gives a mean of $255/2=127.5$ advances. A scan from zero averages $(N-1)/2=524{,}287.5$ under the same distribution. A workload concentrated at the sampled boundaries would instead need zero advances with either table. These are operation counts under a specified distribution, independent of cache latency and storage speed.
+
+An insertion also changes which scalar each sampled index denotes. In the eight-scalar example, insert the cent sign after the first `A`. The first four widths are now 1, 2, 3 and 1. Their sum is 7. Simply adding two to the old entry 8 would give 10, the location of the **old** scalar 4, which has become scalar 5. Keeping the old entry 8 would land inside a three-byte encoding starting at 7. A flat index can recompute the affected suffix or discard those entries and scan from the last trusted boundary until it rebuilds them. This maintenance cost matters when edits near the front are frequent.
+
+Return to the request for *bom*. Choose the intended version of `label.txt` and the spelling that uses one scalar for the syllable. The prefix sums select file offsets 1 through 3. A four-byte read from zero places them at addresses 101 through 103. Starting at 102 loses the high four payload bits. Restoring `EB` from that same version resolves the ambiguity. A name selects a file at lookup time, a scalar index selects text under an encoding, and an address selects a byte in a particular copy. The guarantees about how long each remains usable come from the operations that preserve it.
+
+The insertion left an additional result in memory. Somewhere outside the six text bytes the editor now records the scalar count 3. The next lesson follows the CPU instructions that read the old count, add one and store the result, alongside the instructions that move the text.
