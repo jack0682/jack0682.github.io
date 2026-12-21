@@ -1,0 +1,297 @@
+---
+title: "CPU Instructions for a Text Insertion"
+slug: cpu-instructions-for-a-text-insertion
+lessonNumber: 15
+date: 2026-12-21
+summary: "Trace one text insertion through fourteen RISC-V instructions. Find the first store that invalidates the old document, the last store needed for the new one and the point where starting over corrupts the text."
+---
+
+A **machine instruction** is an encoded operation that tells a central processing unit (CPU) how to change the state of a running program. A text editor uses several such operations to insert one character. We will follow a complete update to a small document in memory, determine exactly when its bytes and counts agree, and explain why a CPU can safely resume a suspended update at a point where repeating it would destroy data.
+
+The example takes fourteen instructions. After eight, every text byte is in its final location. After eleven, a decoder can read the new text using the stored length. After thirteen, the CPU has calculated the new character count. Only the fourteenth instruction puts that count where the editor expects to find it. Each of these claims has a different test.
+
+## One insertion changes three stored quantities
+
+Start with the text from [Lesson 14](/os/utf-8-file-offsets-and-memory-addresses/). The Latin capital `A` occupies one byte, `41`. The Korean syllable *bom*, `U+BD04`, occupies three, `EB B4 84`. Insert the cent sign `¢` immediately after `A`. We start after the input system has delivered the character and finish before the editor lays out the next screen. The file on disk remains untouched.
+
+<Figure
+  src="/images/os/instructions/edit.webp"
+  alt="A followed by the Korean syllable bom occupies four bytes for two scalars. Inserting a cent sign between them gives six bytes for three scalars."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 15.1</strong> The highlighted character adds one Unicode scalar and two UTF-8 bytes. The two counters therefore need different increments.</>}
+/>
+
+Here a character means one **Unicode scalar value**, a Unicode code point outside the surrogate range. The editor stores a contiguous sequence of UTF-8 bytes and keeps two extra integers. The **byte length** $B$ specifies how many bytes to decode from the start. The **scalar count** $N$ records how many values that decoding should yield. The allocation has capacity $C$ bytes. Bytes beyond the logical end can have any value. There is no terminator.
+
+Let $T$ be the sequence of the first $B$ bytes. Write $D(T)$ for strict UTF-8 decoding, defined only when the entire sequence is well formed. Vertical bars around its result count the decoded scalars. A document that the editor hands to a reader must satisfy three conditions.
+
+$$
+\begin{aligned}
+0&\le B\le C,\\
+D(T)&\text{ exists},\\
+|D(T)|&=N.
+\end{aligned}
+$$
+
+These conditions form a **representation invariant**. They let a reader use the stored count without scanning the text. They do not identify the intended document. Replacing `41` with `42` would change the first letter to `B` and pass all three checks. We therefore need a separate specification of the edit.
+
+Let $t$ be a byte offset at a scalar boundary, with $0\le t\le B$. Let $P$ be the UTF-8 encoding of one new scalar and $q$ its length in bytes. Use $T[i:j]$ for bytes with indices starting at $i$ and ending just before $j$. The symbol $\Vert$ joins byte sequences in order. A prime denotes the value after the edit. The required result is
+
+$$
+\begin{aligned}
+T'&=T[0:t]\Vert P\Vert T[t:B],\\
+B'&=B+q,\\
+N'&=N+1.
+\end{aligned}
+$$
+
+The two retained slices have lengths $t$ and $B-t$. Adding their lengths to $q$ gives $B+q$. Both slices decode independently because $t$ is a boundary. Together they contain the original $N$ scalars. The [UTF-8 grammar](https://www.rfc-editor.org/rfc/rfc3629.html#section-4) makes the intervening complete encoding contribute exactly one more. This argument assumes the editor preserves the spelling of all three sequences. A separate normalization pass could change the number of scalars.
+
+For the cent sign `U+00A2`, the scalar number is $162=2\cdot64+34$. The two-byte form puts the high part 2 under prefix `110` and the six-bit remainder 34 under prefix `10`. The resulting byte values are `0xC0 + 2 = 0xC2` and `0x80 + 34 = 0xA2`. With $t=1$, $B=4$, $N=2$ and $C=6$, the target is `41 C2 A2 EB B4 84`, length 6 and count 3.
+
+If $t$ were 2 instead, the proposed bytes would be `41 EB C2 A2 B4 84`. The first `EB` requires a continuation in the range `80` through `BF`. The next byte `C2` fails immediately. A write can fit in the allocation while violating the second condition. A correct caller checks the boundary before making any changes.
+
+## Memory layout and the meaning of a word load
+
+The loads and stores in this example specify a register and a way to compute a memory address. The editor assigns meaning to those locations through its layout. We use **RV32I**, the base 32-bit integer instruction set of RISC-V, with little-endian ordinary memory. A **register** is a named storage location in the processor's programming model. Each of the [32 integer registers](https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html#1-1-1-programmers-model-for-base-integer-isa) holds 32 bits. Register `x0` always reads as zero. The program can change the others.
+
+In our example, register `x10` holds the decimal address 100. Assume these low addresses are mapped, readable and writable in the example environment. A real editor could use a different allocated base with the same relative layout. Each numbered address identifies one byte. Hexadecimal byte strings below run in order of increasing address.
+
+- **100 through 105** hold the six-byte allocation. Initially it contains `41 EB B4 84 00 00`. The two zeros make changes easy to see.
+- **106 and 107** are unused padding. The next field then begins at a multiple of four.
+- **108 through 111** hold $B$ as one unsigned 32-bit word, initially `04 00 00 00`.
+- **112 through 115** hold $N$ in the same format, initially `02 00 00 00`.
+
+<Figure
+  src="/images/os/instructions/word.webp"
+  alt="Addresses 108 through 111 contain the four bytes 04 00 00 00. Together they encode the word 0x00000004."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 15.2</strong> A word load at 108 reads all four cells. The lowest address supplies the least significant byte in this little-endian example.</>}
+/>
+
+Write $m[a]$ for the unsigned byte at address $a$ and $M[a]$ for an unsigned word starting there. A byte has eight bits and therefore 256 possible values. In [little-endian order](https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html#ldst) each successive byte contributes at a place value 256 times the previous one. For byte index $j$ within a four-byte word,
+
+$$
+M[a]=\sum_{j=0}^{3}m[a+j]\,256^j.
+$$
+
+At 108 this gives $4+0+0+0=4$. Reverse the byte order convention while leaving the bytes untouched and the high byte now has weight $256^3$. The same four cells would give $4\cdot16{,}777{,}216=67{,}108{,}864$. That length exceeds the capacity. Byte order matters whenever software interprets several bytes as one integer. A sequence of individual byte loads from 100 to 103 still returns `41 EB B4 84` under either convention.
+
+The stored length matters even when all six cells look like valid UTF-8. Decoding all six initial bytes would include two occurrences of the scalar `U+0000` and give a count of four. Only $M[108]$ tells this reader where the logical text ends. In the next section every operation on the document will reduce to a change to registers, individual bytes or these two words.
+
+## Executing a load, a store and an integer addition
+
+RV32I uses a **load-store architecture**. A load copies data from memory into a register. A store writes selected low bits of a register to memory. Integer arithmetic consumes register values and, for some instructions, a constant encoded in the instruction. Such a constant is called an **immediate**. An addition can finish with the updated value still confined to a register.
+
+We will use the following straight-line program. Each line is one instruction, numbered from 1 at the top to 14 at the bottom. An assembler converts these names and operands to binary. Register `x10` already holds 100. Registers `x11` and `x12` hold `0xC2` and `0xA2`. Registers `x5` and `x6` are available for temporary results. The caller has checked the input, capacity and access permissions and has exclusive access to the document. There is no loop because this particular suffix has exactly three bytes.
+
+```text
+lbu  x5, 3(x10)
+sb   x5, 5(x10)
+lbu  x5, 2(x10)
+sb   x5, 4(x10)
+lbu  x5, 1(x10)
+sb   x5, 3(x10)
+sb   x11, 1(x10)
+sb   x12, 2(x10)
+lw   x6, 8(x10)
+addi x6, x6, 2
+sw   x6, 8(x10)
+lw   x6, 12(x10)
+addi x6, x6, 1
+sw   x6, 12(x10)
+```
+
+A memory operand such as `3(x10)` uses the sum of the register value and a signed displacement in bytes. The [load and store rules](https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html#ldst) specify a 12-bit signed displacement, ranging from $-2^{11}=-2{,}048$ through $2^{11}-1=2{,}047$. Address calculations here fit without wrapping. The first pair of lines shows how the memory operand selects a source in a load and a destination in a store.
+
+1. `lbu x5, 3(x10)` loads an unsigned byte. The source address is $100+3=103$. Memory supplies `84`, or $8\cdot16+4=132$. The processor fills the high 24 bits of `x5` with zeros, giving `0x00000084`. Nothing has yet been written to the destination in memory.
+2. `sb x5, 5(x10)` stores a byte. The destination address is $100+5=105$. The processor writes the low eight bits of `x5` there. The original byte at 103 and the value in `x5` both remain available.
+
+<Figure
+  src="/images/os/instructions/load.webp"
+  alt="Memory at 103, 104 and 105 changes from 84 00 00 to 84 00 84. Register x5 holds 0x00000084."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 15.3</strong> The load preserves the source byte in a register. The store changes only address 105. The original at 103 can now be overwritten safely.</>}
+/>
+
+Change the first instruction to `lb`, a signed byte load. Since bit 7 of `84` is one, sign extension fills the upper bits with ones. Register `x5` becomes `0xFFFFFF84`, representing $132-256=-124$ as a signed 32-bit integer. The following `sb` still selects `84`. An unsigned comparison of the full register against 255 would distinguish the two programs. Equality of the copied bytes establishes equivalence only for the use made of the register here.
+
+For the arithmetic instructions, let $R_i$ denote the unsigned contents of integer register number $i$. For example, $R_6$ is the value in `x6`. Let $d$ be the signed immediate. For a writable destination $i$ and source $j$, [`addi`](https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html#1-1-4-1-integer-register-immediate-instructions) retains the low 32 bits of the sum. Taking the remainder modulo $2^{32}$ expresses that truncation.
+
+$$
+R_i'=(R_j+d)\bmod 2^{32}.
+$$
+
+Instruction 10 uses the same register for source and destination. After instruction 9 has loaded 4 from 108, instruction 10 reads that old 4 and writes 6 to `x6`. The word in memory is still 4. It takes the separate store on line 11 to change it. We can now analyze which bytes the earlier instructions must preserve for that new length to be meaningful.
+
+## Preserving the source during an overlapping move
+
+The CPU only needs the original byte at 103 until a copy of it is secure. The editor must arrange that timing. In this program the first six instructions copy the suffix starting at 101 to its new start at 103. The source interval includes 103, which is also the first destination. The order of the stores therefore affects the values obtained by later loads.
+
+After the first pair the allocation contains `41 EB B4 84 00 84`. Lines 3 and 4 read `B4` from 102 and write it to 104, producing `41 EB B4 84 B4 84`. Lines 5 and 6 read `EB` from 101 and write it to 103. This is the first store that changes a byte inside the old logical text.
+
+<Figure
+  src="/images/os/instructions/move.webp"
+  alt="Before the move the six cells contain 41 EB B4 84 00 00. After the move they contain 41 EB B4 EB B4 84. The fourth cell changes from 84 to EB."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 15.4</strong> The two braces identify the same three original bytes. The store to the shared address 103 is safe because the original 84 has already reached 105.</>}
+/>
+
+**Proof for any positive shift.** Number buffer positions from zero. Let $s=B-t$ be the number of suffix bytes and let $k$ count completed load-store pairs, from zero through $s$. Name the original byte at offset $i$ by $a_i$ and the byte there after $k$ pairs by $b_i^{(k)}$. The superscript counts steps. For every suffix offset, maintain two statements.
+
+$$
+\begin{aligned}
+b_i^{(k)} &= a_i\\
+&\quad (t\le i<B-k),\\
+b_{i+q}^{(k)} &= a_i\\
+&\quad (B-k\le i<B).
+\end{aligned}
+$$
+
+The first equality protects the originals still needed. The second certifies the copies already made. At $k=0$ all originals are intact and the second range is empty. Suppose $k<s$. The next source index is $i=B-k-1$, the largest one remaining. By the first statement the load gets $a_i$. Its store goes to $i+q$, strictly above every remaining source since $q>0$. Every destination already completed has index at least $i+1+q$, so this store preserves those copies as well. Both statements hold for $k+1$.
+
+At $k=s$, the first range is empty and the second covers the entire suffix. Every destination lies in the allocation because the last possible index is $B+q-1$ and the caller required $B+q\le C$. When $t=B$ the suffix is empty and no move is necessary. The proof also explains why a larger allocation alone cannot repair a wrong ordering.
+
+**Counterexample.** Reverse the order of the three pairs while still using one temporary register. The first pair copies `EB` from 101 to 103. The second copies `B4` from 102 to 104. The last reads `EB` at 103, where it needed `84`, and puts `EB` at 105. Filling the gap now produces `41 C2 A2 EB B4 EB`. The last byte should be a continuation. Every address was legal and every instruction performed its specified operation.
+
+There is another valid schedule. Load 101, 102 and 103 into three separate registers before issuing any of the three stores. Then even ascending stores work. This schedule uses the same six instructions for the move and keeps three byte values live simultaneously. Descending pairs need just one live temporary. The underlying requirement is to preserve each original until its last required read.
+
+## The text can be complete while its length is stale
+
+The editor's representation invariant need only hold when a caller is allowed to inspect the document. During the move a more specific invariant protects the data needed to finish. The distinction becomes visible if we decode exactly the bytes that the stored length selects after each store.
+
+After line 6 the stored length is 4. The first four bytes are `41 EB B4 EB`. The last `EB` fails the continuation check. At line 7 the first insertion store writes `C2` to 101. The allocation becomes `41 C2 B4 EB B4 84`. The middle pair `C2 B4` now forms a valid scalar, but it is the wrong one. Removing the UTF-8 prefixes gives $2\cdot64+52=180$, or `U+00B4`, the acute accent. Even a reader that somehow knew to take six bytes would see a different document.
+
+At line 8 the second insertion store replaces `B4` at 102 with `A2`. The pair now decodes to 162, the cent sign. All six bytes match the insertion specification. The ordinary reader still stops at address 103 inclusive.
+
+<Figure
+  src="/images/os/instructions/partial.webp"
+  alt="A four-byte range spans 41 C2 A2 EB. The final three-byte syllable spans EB B4 84. Only EB belongs to both ranges."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 15.5</strong> After instruction 8 the stored length includes the lead of the syllable but neither continuation. A strict decoder reaches the end with two bytes outstanding.</>}
+/>
+
+Instruction 9 loads the old length from $100+8=108$. Instruction 10 adds two. Instruction 11 stores `06 00 00 00` at 108 through 111. A reader now consumes `41`, `C2 A2` and `EB B4 84`, advancing by $1+2+3=6$ bytes. The decode completes and yields three scalars. The word at 112 still says two. A reader that iterates exactly twice would stop after the cent sign and omit the syllable.
+
+This identifies two independent failure modes. Before the length store, a decoder bounded by the length can reject a perfectly populated allocation. After it, that same decoder succeeds while a caller using the count visits too few scalars. Reversing the order of the two metadata stores would first expose a count of three alongside a four-byte prefix that cannot decode. No choice of which counter to store first makes both changes simultaneous.
+
+## Updating the scalar count and proving completion
+
+The count is a cached result of decoding. The software can update it in constant work because the insertion proof established the increment from the structure of the edit. The processor never inspects a UTF-8 prefix to perform this update.
+
+- **Line 12** computes $100+12=112$ and loads the word `02 00 00 00`. The value 2 replaces the temporary length 6 in `x6`. That reuse is safe because line 11 has already consumed the length.
+- **Line 13** adds one to the loaded 2. The result 3 is now available to subsequent instructions that read `x6`. A new load from 112 would still return 2.
+- **Line 14** stores `03 00 00 00` beginning at 112. The same processor can now reload the updated scalar count from its designated location.
+
+<Figure
+  src="/images/os/instructions/count.webp"
+  alt="For lw, addi and sw the pairs of values in register x6 and the word at 112 are respectively 2 and 2, 3 and 2, then 3 and 3."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 15.6</strong> The shaded row separates calculating a result from changing the field. The store uses the register as its source and leaves its value intact.</>}
+/>
+
+**Why the arithmetic is exact here.** Each scalar requires at least one UTF-8 byte, so $N\le B$. Assume $C$ fits an unsigned 32-bit field and all addressed bytes are accessible without address wrap. The input satisfies $B\le C$ and the caller checks $q\le C-B$. The new scalar has at least one byte. Combining these inequalities gives
+
+$$
+\begin{aligned}
+N+1 &\le B+1\\
+&\le B+q\\
+&\le C\le 2^{32}-1.
+\end{aligned}
+$$
+
+Both additions thus fit even though the instruction itself discards overflow. In this example the two increments use different units. The comparison between counts and lengths uses the minimum of one byte per scalar. The bound would need to change for a counter measuring something that can grow without adding text bytes.
+
+Testing $q\le C-B$ after establishing $B\le C$ avoids a subtle failure in a capacity check. In unsigned 32-bit arithmetic, take a proposed length of $2^{32}-2$ bytes, a capacity of $2^{32}-1$ bytes and an insertion of two bytes. The sum wraps to zero and a comparison of that wrapped sum with the capacity accepts it. Subtraction gives only one free byte, so the safe test rejects it. This is an arithmetic boundary case, independent of whether a particular process can allocate such a buffer.
+
+**Completion argument.** No text store targets an offset below $t$. The move proof gives the correct suffix starting at $t+q$. The two gap stores write exactly $P$ and stop before the relocated suffix. The length and count stores target disjoint words outside the allocation. Together these facts establish all three postconditions, including the exact text. Line 14 is the earliest point in this trace at which they all hold, because the count still differs at line 13.
+
+The proof depends on separate storage. If a layout error placed the count at 104, the initial word `02 00 00 00` would overlap the two spare bytes. Lines 2 and 4 would replace its low bytes with `B4 84` in increasing address order. The later load would return $180+132\cdot256=33{,}972$. Adding one and storing `B5 84 00 00` would change the syllable as well. The six bytes would then end in `EB B5 84`, encoding `U+BD44` instead of `U+BD04`. The count becomes 33,973 even though there are only three scalars. The word at 104 is naturally aligned. Alignment alone cannot ensure that two fields own different bytes.
+
+## Resuming a suspended edit and replaying it from the start
+
+A suspended computation can continue correctly even when its document is temporarily inconsistent. Resumption requires the right next instruction, the register values it still needs and the memory changes already made. Consider a precise stop just after line 8. Assume the handler preserves the interrupted program's state and no other code touches its document.
+
+Let $S_k$ be the state after $k$ completed instructions. It includes the instruction position, integer registers and the relevant memory. Write $F_i$ for the state change specified by instruction $i$. On this successful straight-line path each step is deterministic. Starting from $S_8$, the remaining six transformations give
+
+$$
+\begin{aligned}
+S_9&=F_9(S_8),\\
+S_{10}&=F_{10}(S_9),\\
+&\ \vdots\\
+S_{14}&=F_{14}(S_{13}).
+\end{aligned}
+$$
+
+The first resumed load sees the same 4 at 108 and the same base in `x10`. It therefore produces the same $S_9$ as uninterrupted execution. Repeating that argument for each remaining step proves the same final result. At a different stop, the required registers can change. Immediately after line 13, `x6` contains a live 3. If a handler returned with `x6` equal to zero instead, line 14 would store zero in the count even with the correct instruction position.
+
+For a concrete connection to operating systems, a **trap** transfers control to a handler. When a trap enters RISC-V machine mode, the privileged architecture specifies that [`mepc` records the address of the interrupted or faulting instruction](https://docs.riscv.org/reference/isa/v20260120/priv/machine.html#2-1-1-14-machine-exception-program-counter-mepc-register). In the example of an interrupt taken before line 9 executes, line 9 is where execution should continue. The saved address cannot reconstruct the contents of `x6` at a stop before line 14. Software that uses a live register must arrange to restore it. Our example assumes a resumable interruption and makes no general claim that repeating a faulting access is safe in every environment.
+
+**Replay changes the source.** Keep the memory of $S_8$ but set the instruction position back to line 1. The base and insertion registers still contain their original inputs. The bytes at 101 through 103 are now `C2 A2 EB`. The three pairs copy `EB` to 105, `A2` to 104 and `C2` to 103. Filling the gap again gives the second row below.
+
+<Figure
+  src="/images/os/instructions/restart.webp"
+  alt="Resumption gives 41 C2 A2 EB B4 84. Starting again after line 8 gives 41 C2 A2 C2 A2 EB, with the final three bytes changed."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 15.7</strong> Both executions finish with length 6 and count 3. Replaying the move duplicates the cent sign and leaves a final EB without its two continuation bytes.</>}
+/>
+
+The word updates still start from 4 and 2, so both final counters have their expected values. The second byte string decodes to `A` and two cent signs followed by an incomplete scalar. Even a check that counts three successfully emitted scalars would be insufficient unless it also checked the final decoder state.
+
+The earliest unsafe restart for these particular bytes is after line 6. Up to and including line 5, every store has gone to 104 or 105. The three inputs to the move at 101 through 103 are intact and the first load overwrites the temporary. After line 6 the last source is already `EB`. Repeating the first pair now writes `EB` over the only preserved `84` at 105. The same instruction sequence can be safe to resume at every boundary and unsafe to restart at most of them.
+
+**Visibility to another reader.** A pause alone does no damage. A reader allowed to examine the intermediate state can observe invalid text. Even with the [atomicity of naturally aligned accesses](https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html#ldst), a reader running between lines 11 and 12 can obtain the new length 6 and the old count 2. This example requires no hardware reordering. One execution at a time, with a switch between two instructions, is enough.
+
+The optional [RISC-V atomic memory operations](https://docs.riscv.org/reference/isa/v20260120/unpriv/a-st-ext.html#sec:amo) allow an atomic read-modify-write on one word. With an address register pointing to 112 and another register holding one, `amoadd.w` can add one to that count in a single atomic operation. Two ordinary increment sequences could both load 2, both compute 3 and both store 3. Two atomic increments of the same word, with no other writes, leave 4. Yet a reader can still run after the length store and before the atomic count update. Protecting one word and protecting the entire document solve different problems.
+
+One software solution is mutual exclusion. Require all readers and writers to acquire the same lock, with the appropriate memory ordering, before accessing the document. A writer retains it throughout the update. A reader retains it until it finishes using the bytes and both counts, or copies them into private storage. If the writer pauses after line 8, a cooperating reader must wait. This gives a consistent view at the cost of delaying readers. If a writer abandons the operation, releasing the lock alone cannot repair the bytes. Recovery must first restore a valid version or complete the edit.
+
+## Reducing instruction count with an aligned halfword
+
+The number fourteen follows from the chosen data layout, starting registers and instruction sequence. To compare implementations, hold those inputs fixed and count executed instructions, explicit data accesses and bytes transferred by those accesses. Exclude instruction fetch, preparation of input registers, bounds checks, synchronization, drawing and saving. The counts describe the update after admission.
+
+For a bytewise move of $s$ suffix bytes, each byte needs one load and one store in this implementation. The $q$ incoming bytes each need one store if they are already in registers. Each of the two words requires one load, one addition and one store. Let $I$ count instructions, $A$ count explicit data accesses and $V$ count the sum of their widths in bytes, including repeated visits. For an unrolled sequence with encodable offsets and increments,
+
+$$
+\begin{aligned}
+I&=2s+q+6,\\
+A&=2s+q+4,\\
+V&=2s+q+16.
+\end{aligned}
+$$
+
+The difference between 6 and 4 is the two additions, which access no data memory. The 16 in the last line comes from four word accesses of four bytes each. The terms $2s$ and $q$ in that line count one byte per transfer. Here $s=4-1=3$ and $q=2$, so $I=6+2+6=14$, $A=6+2+4=12$ and $V=6+2+16=24$ bytes. Of the 24 bytes, 11 are read and 13 written. An append to the same initial text has $s=0$. The corresponding unrolled code needs eight instructions, six accesses and 18 bytes. Changing the insertion position changes the work even if the character stays the same.
+
+A **halfword** holds 16 bits, or two bytes. Addresses 102 and 104 are both divisible by two. Replace just the first four lines with these two instructions, leaving the old lines 5 through 14 intact.
+
+```text
+lhu  x5, 2(x10)
+sh   x5, 4(x10)
+```
+
+The unsigned halfword load reads `B4` at 102 and `84` at 103. The low byte is 180 and the high byte is 132. The combined value in `x5` is $180+256\cdot132=33{,}972$, or `0x000084B4`. The halfword store writes its low 16 bits at 104 and 105.
+
+<Figure
+  src="/images/os/instructions/half.webp"
+  alt="Addresses 102 and 103 hold B4 and 84. The halfword 0x84B4 stores those same bytes at 104 and 105."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 15.8</strong> Both accesses use the same byte order. The register value is written with the high digits first, while the lower addressed byte in memory is B4.</>}
+/>
+
+The two source bytes have both been read before the later store of `EB` to 103. The modified sequence reaches the same memory state as the original after line 4. The temporary register differs, but line 5 overwrites it before any subsequent use. All other inputs to the remaining instructions agree. This proves equivalence for the final document under our exclusive-access assumptions. It does not require equal intermediate states.
+
+We have replaced four one-byte accesses by two two-byte accesses. The instruction count falls from 14 to 12 and the access count from 12 to 10. The transferred width remains $24-4+2\cdot2=24$ bytes. Each base instruction here occupies four bytes, so the assembled sequence shrinks from 56 to 48 bytes. Neither reduction supplies a cycle count. The instruction trace contains no cache hit times, processor throughput or information about overlap between operations.
+
+The placement of the pair matters. Pairing 101 with 102 instead would require a halfword load at 101 and a store at 103. Both are odd addresses. The [RV32I alignment rules](https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html#ldst) leave important aspects of misaligned access to the execution environment. Such an access may complete or raise an exception. The chosen pairing keeps both halfwords naturally aligned and uses ordinary byte operations for the remaining odd addresses.
+
+**Checking the trace.** I assembled both sequences with GNU assembler 2.42 for `rv32i` and ran their machine code one instruction at a time in Unicorn 2.1.4 in 32-bit RISC-V mode. I placed code at address 4096, initialized data at 100 as above and recorded the byte ranges of data reads and writes. The two executions produced the same `41 C2 A2 EB B4 84` and the same words 6 and 3. The memory access records contained twelve and ten entries respectively, summing to 24 bytes in each case. Repeating the bytewise sequence from its first instruction after each possible stopping point reproduced the first failure after line 6. These runs check the specific traces. The preservation argument explains why the move works for other byte values, and the emulator provides no measurement of physical CPU speed.
+
+The editor can now display three scalars because a particular sequence of loads, calculations and stores has established a valid document. The processor also read bytes beginning at address 4096. The first four there were `83 42 35 00`, which the assembler produced for `lbu x5, 3(x10)`. Reading those same four bytes as a little-endian data word would give `0x00354283`. The next lesson examines how the processor interprets those bits as an operation, two register numbers and a displacement.
