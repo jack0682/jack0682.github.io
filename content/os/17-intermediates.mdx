@@ -1,0 +1,309 @@
+---
+title: "Registers and Intermediate Results"
+slug: registers-and-intermediate-results
+lessonNumber: 17
+date: 2026-12-23
+summary: "Trace a counter from 12 to 13. Determine which values must survive an interruption, when a reload loses the result, and why two threads can complete six instructions yet record only one increment."
+---
+
+A **register** is a storage location that a processor instruction can name directly. An **intermediate result** is a value that one operation produces for a later operation to use. In the middle of a counter update, a register can hold 13 while the counter in memory still holds 12. Knowing which instruction comes next lets us determine which of those values the program needs to keep.
+
+In [Lesson 16](/os/data-and-instruction-decoding-in-rv32i/) we decoded `addi x6, x6, 1` and saw it change 12 to 13. This time the program has a reason to do that addition. An editor has accepted one more character and needs to update a stored count. We will derive the result at every instruction boundary, interrupt the update just before its store, and follow the same computation through an operating system's register save and restore code.
+
+The distinction has a practical consequence. **A snapshot of the program's memory alone cannot tell us what the pending store will write.** Two executions can reach the same store with identical program memory and write different values. We will construct both executions and identify the missing information.
+
+## A register number, an address and a count
+
+The [RV32I programmer's model](https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html#1-1-1-programmers-model-for-base-integer-isa) provides 32 integer registers, `x0` through `x31`, each 32 bits wide. The name `x6` selects register number 6. The bits in that register might encode the number 12, an address or part of a larger quantity. The operation using the register determines how those bits participate in the calculation. Register `x0` is special. Reading it always yields zero and a result written to it is discarded.
+
+These are **architectural registers**, the names and values that instructions can observe. The specification lets us predict a later instruction's input without knowing which physical circuit holds the value at a particular instant. We record these register values after each instruction completes. This trace gives no timing information about the intervening clock cycles.
+
+We isolate one field of the editor from [Lesson 15](/os/cpu-instructions-for-a-text-insertion/). The counter records the number of Unicode scalar values. Assume that the caller has verified the insertion contributes one scalar. It might occupy several UTF-8 bytes. We are updating the count only, and no byte length enters this calculation.
+
+Place the unsigned counter in a four-byte word beginning at decimal address 8192. Let $a$ denote that address in bytes and let $m[b]$ denote the unsigned value of the byte at address $b$. We use little-endian ordinary memory. Let $M[a]$ denote the unsigned word a load would obtain at $a$ in this single-threaded example. For byte index $j$ from zero through three,
+
+$$
+M[a]=\sum_{j=0}^{3} m[a+j]\,256^j.
+$$
+
+Each successive byte is eight bits more significant, so its place value increases by a factor of $2^8=256$. The initial bytes in increasing address order are `0C 00 00 00`. Here and below, byte pairs are hexadecimal. The first contributes 12 and the other three contribute zero.
+
+<Figure
+  src="/images/os/intermediates/word.webp"
+  alt="Addresses 8192 through 8195 hold 0C 00 00 00. Together they represent the unsigned word 12."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 17.1</strong> The shaded byte has weight one. The word begins at 8192 and occupies four byte addresses even though only one byte is nonzero.</>}
+/>
+
+Let $R_i$ denote the unsigned contents of register number $i$. Set $R_{10}=8192$ and $R_6=0$. The three values to track are now the address in `x10`, the temporary value in `x6` and the word at the address in `x10`. The register index 10 does not participate in the address arithmetic. Its role is to select the register whose contents do.
+
+Changing only $R_{10}$ to 8196 selects the next four-byte word. If that word holds 77, the same load instruction will obtain 77. Changing only $R_6$ to 77 before the load has no effect on the value the load obtains. This difference follows from which operands the first instruction reads.
+
+## Three instructions and four observable states
+
+A **load** copies data from memory to a register. An **integer addition** can read a register and replace it with a new value. A **store** copies bits from a register to memory. The following RV32I sequence uses one instruction for each operation. Assume the word is readable and writable, its address is naturally aligned, the code is executable and no other agent accesses the word during the sequence. Natural alignment here means that 8192 is divisible by the access width of four bytes.
+
+```text
+lw   x6, 0(x10)
+addi x6, x6, 1
+sw   x6, 0(x10)
+```
+
+Place the instructions at 4096, 4100 and 4104. The program counter `pc` identifies the instruction to execute. Each instruction occupies four bytes in this base ISA. On the successful straight-line path the next instruction starts four bytes later. Write $S_k$ for the part of the state we will inspect after $k$ successful instructions. A subscript $k$ on a value identifies the same boundary. We keep `x10` fixed at $a$ and abbreviate the value in `x6` by $r_k$ and the word at $a$ by $c_k$.
+
+$$
+\begin{aligned}
+S_k&=(\mathrm{pc}_k,r_k,c_k),\\
+S_0&=(4096,0,12).
+\end{aligned}
+$$
+
+**The load at 4096.** In `lw x6, 0(x10)` the displacement is zero bytes. The effective address is $R_{10}+0=8192$. The [word load](https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html#ldst) reads the 32 bits at that address and places them in `x6`. The input word remains available at the same address. Thus $r_1=c_0=12$, $c_1=c_0=12$ and $S_1=(4100,12,12)$.
+
+**The addition at 4100.** In `addi x6, x6, 1` the first `x6` names the destination and the second names the source. The processor uses the source value from before this instruction. The constant one comes from the instruction itself. The [addition rule](https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html#1-1-4-1-integer-register-immediate-instructions) keeps the low 32 bits of the sum. Taking the remainder modulo $2^{32}$ expresses that rule. The destination is `x6` alone, so the memory word retains its old value.
+
+$$
+\begin{aligned}
+r_2&=(r_1+1)\bmod 2^{32}=13,\\
+c_2&=c_1=12,\\
+S_2&=(4104,13,12).
+\end{aligned}
+$$
+
+**The store at 4104.** In `sw x6, 0(x10)` both registers are sources. Register `x10` supplies the address and `x6` supplies the 32 bits to write. The [word store](https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html#ldst) puts `0D 00 00 00` at 8192 through 8195. It leaves `x6` unchanged. Now $c_3=r_2=13$, $r_3=r_2=13$ and $S_3=(4108,13,13)$.
+
+<Figure
+  src="/images/os/intermediates/steps.webp"
+  alt="After lw, addi and sw the pairs of x6 and the memory word at 8192 are 12 and 12, 13 and 12, then 13 and 13."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 17.2</strong> Read each row after its instruction has completed. The middle row lasts until a further operation changes one of the two values. Its height carries no timing information.</>}
+/>
+
+The two equalities in the first and last rows have different causes. The load makes the register equal to the word. The store makes the word equal to the register. Between them the processor maintains no automatic connection between the locations. We could insert a thousand arithmetic instructions on unrelated registers after the addition and the pair would remain $(13,12)$ under the same assumptions.
+
+When we say the stored word is 13, we mean that a subsequent load by this execution, with no intervening change, can obtain 13. The trace does not tell us when a particular cache line reaches main memory or whether anything has reached persistent storage. Those are separate questions about the memory system and the save protocol.
+
+## A proof for any initial word and a failure at 255
+
+The calculation generalizes to any unsigned 32-bit input $n$. Put $Q=2^{32}$, the number of possible register patterns, and assume $0\le n<Q$. The operations after the load never need the value that was originally in `x6`. Substituting the output of each instruction into the next one gives
+
+$$
+\begin{aligned}
+r_1&=c_0=n,\\
+r_2&=(n+1)\bmod Q,\\
+c_3&=r_2.
+\end{aligned}
+$$
+
+The proof requires the store to use the same address as the load and the temporary to retain its value until the store. Under those conditions, the memory result is exactly the original value plus one modulo $Q$. An application that expects an ordinary nonnegative count must also require $n<Q-1$. For $n=4{,}294{,}967{,}295$, adding one gives $Q$, and the machine stores zero. An editor that cannot represent a larger count must reject the update or switch representations before relying on the result.
+
+There is a less obvious boundary far below that limit. For 12 becoming 13, only the byte at 8192 changes. Suppose we try to replace `sw` with `sb`, a store of only the low eight bits. We leave the word load and addition unchanged. The test with 12 still passes. We can derive exactly which other inputs pass.
+
+Write $n=256h+b$, where $h$ is the unsigned value in the upper three bytes and $b$ the low byte, with $0\le b<256$. A byte store at the starting address leaves $h$ untouched. Its new word value $c_{\rm byte}$ is therefore
+
+$$
+c_{\rm byte}=256h+((b+1)\bmod256).
+$$
+
+If $b<255$, no carry leaves the low byte and the result agrees with the full word update. If $b=255$, the low byte becomes zero. A word store also advances the high part by one modulo $2^{24}$, while the byte store leaves the high part at $h$. The high parts differ for every possible $h$, including the maximum.
+
+<Figure
+  src="/images/os/intermediates/carry.webp"
+  alt="The little-endian representation of 255 is FF 00 00 00. The representation of 256 is 00 01 00 00. The first two bytes change."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 17.3</strong> The carry changes the byte at 8193. Storing only the low byte at 8192 would produce four zero bytes here.</>}
+/>
+
+For $n=255$ the register holds 256 immediately after the addition. The incorrect byte store writes `00` and leaves the other three bytes at zero. The final register and memory pair would be $(256,0)$. For $n=511$, the old high part is 1. The byte store gives 256 and the word store gives 512. The incorrect program loses exactly 256 in both examples.
+
+There are $2^{24}$ choices for the high part and exactly one failing low byte per choice. Consequently the defective store passes $255/256$ of all possible input words. That fraction counts patterns under equal weighting. It says nothing about the distribution in a particular editor. A test that increments a counter starting at zero reaches the first failure on its 256th update, regardless of the fraction.
+
+## Register liveness and the cost of a reload
+
+A register value is **live** at a point in a program if a future instruction can use that value before the register is overwritten. Liveness belongs to the value at a particular point. The same register name can hold several successive values with different uses. In our three instructions, the initial zero in `x6` is dead, the loaded 12 is live until the addition and the computed 13 is live until the store.
+
+Consider an attempt to inspect the counter between the addition and the store. Insert one extra instruction, `lw x7, 0(x10)`. The new load reads the unchanged word 12. Now `x7` holds 12 and `x6` still holds 13. The store that follows reads `x6` and writes 13. The observation used a spare register and preserved the pending update.
+
+Change only the destination of that extra load to `x6`. It obtains the same 12 but replaces the live 13. The final store succeeds, writes 12 and leaves the word exactly as it was before the program ran. The load did nothing wrong. The inserted instruction overwrote a result before its last use.
+
+<Figure
+  src="/images/os/intermediates/reload.webp"
+  alt="Reloading into x7 preserves x6 equal to 13. Reloading into x6 leaves x6 equal to 12."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 17.4</strong> Both loads read 12 at the same address. The destination register determines what the following store will write.</>}
+/>
+
+A backward calculation identifies the registers that an inserted instruction must protect. For an instruction numbered $i$, let $U_i$ be the set of integer registers it reads and $D_i$ the set it overwrites. Let $L_i$ be the set of registers live just before instruction $i$. For straight-line code, the set immediately after it is $L_{i+1}$. Looking only at integer register values,
+
+$$
+L_i=U_i\cup(L_{i+1}\setminus D_i).
+$$
+
+Set difference removes registers whose incoming values the instruction replaces. Union adds every source read by the instruction itself. The second operation matters for `addi x6, x6, 1` because `x6` is both read and defined. Removing the destination without adding the source back would lose the dependence on the loaded value.
+
+Number the original instructions 1 through 3. For this calculation assume that only the stored word matters at exit, so $L_4$ is the empty set. The store uses registers 6 and 10 and defines no integer register. The addition reads and defines 6. The load reads 10 and defines 6. Writing register numbers inside braces gives
+
+$$
+\begin{aligned}
+L_3&=\{6,10\},\\
+L_2&=\{6\}\cup\{10\}=\{6,10\},\\
+L_1&=\{10\}.
+\end{aligned}
+$$
+
+The same two register names appear in $L_2$ and $L_3$, but the live value of register 6 changes from 12 to 13. If a later instruction also needed the original `x7`, it would appear in the exit set and propagate backward through all three steps. The supposedly harmless inspection using `x7` would then need a different destination or a way to save and restore its previous contents.
+
+## Preserving a pending store across a trap
+
+A **trap** transfers control to a handler. An interrupt can suspend the running program between instructions. An exception can arise because the current instruction cannot complete. Either case can leave a register holding a result that memory does not yet contain.
+
+Start again with the original three instructions and take an interrupt immediately before the store. The interrupted program has `pc` equal to 4104, `x6` equal to 13 and `x10` equal to 8192. Suppose the handler uses registers while it runs. To continue the pending store correctly, it must preserve both of the live values identified above as well as the position at which execution should resume. Assume the same memory mapping when the program returns.
+
+Three changes isolate the role of each item. Initialize the neighboring word at 8196 to 77 so that a wrong destination is easy to detect.
+
+- Restore the correct instruction address and base, but return with `x6` equal to zero. The store writes zero to 8192. The address calculation succeeds and the result is lost.
+- Restore 13 to `x6` but return with `x10` equal to 8196. The store changes the neighboring word from 77 to 13. The intended word remains 12.
+- Restore both register values but resume at 4100. The addition executes again, computes $13+1=14$ and the store writes 14. Resuming at 4108 instead would skip the pending store entirely.
+
+The first case also proves the claim about memory snapshots. Here a snapshot covers the program’s address space and excludes the kernel’s saved register state. Compare the correctly restored execution and the one with zero in `x6` immediately before the store. Every byte of the example program's memory can agree, as can `pc` and `x10`. The two stores still write different values. A reconstruction that has access only to those common inputs must give the same answer for both executions and therefore cannot always be correct.
+
+**An implementation in xv6.** The RISC-V [integer register convention](https://riscv-non-isa.github.io/riscv-elf-psabi-doc/#_integer_register_convention) calls `x6` by the name `t1` and `x10` by the name `a0`. Neither is guaranteed to retain its value across an ordinary procedure call. A caller that needs them across a call must arrange to keep them. An interrupt can arrive without a call instruction giving the program a chance to do that work.
+
+When a trap enters supervisor mode, the architecture puts the relevant instruction address in the [supervisor exception program counter, `sepc`](https://docs.riscv.org/reference/isa/v20260120/priv/supervisor.html#11-1-1-7-supervisor-exception-program-counter-sepc-register). The teaching operating system xv6 saves the user register values in a per-process structure called a **trapframe**. Its [structure definition](https://raw.githubusercontent.com/mit-pdos/xv6-riscv/fa2ddcb7ca87a77af579380a6eafd5aff163b44f/kernel/proc.h) assigns byte offsets to the saved values. The following illustration uses the actual xv6 offsets with our example values. The xv6 code here is for a 64-bit machine, so each illustrated slot is eight bytes wide. Our arithmetic trace uses 32-bit RV32I. The small positive values fit both representations.
+
+<Figure
+  src="/images/os/intermediates/frame.webp"
+  alt="Selected xv6 trapframe slots show epc at byte offset 24 with 4104, t1 at 80 with 13, and a0 at 112 with 8192."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 17.5</strong> The middle slot preserves the result that the user counter lacks. The offsets are relative to the trapframe base. The three selected slots are separated by other fields, omitted here.</>}
+/>
+
+The [xv6 entry assembly](https://raw.githubusercontent.com/mit-pdos/xv6-riscv/fa2ddcb7ca87a77af579380a6eafd5aff163b44f/kernel/trampoline.S) must obtain an address at which to save the registers while the user register values are still needed. It first copies the user's `a0` into the supervisor scratch register `sscratch`. Now it can put the trapframe address into `a0`. The instruction `sd t1, 80(a0)` stores the user's 13 at offset 80. The assembly recovers the original `a0` from `sscratch` into a temporary and saves it at offset 112. At that point 8192 is safe even though `a0` itself has been repurposed.
+
+The [C trap handler](https://raw.githubusercontent.com/mit-pdos/xv6-riscv/fa2ddcb7ca87a77af579380a6eafd5aff163b44f/kernel/trap.c) copies `sepc` into the saved `epc` field. For the ordinary resumable interrupt in our example, the saved position remains 4104. The return path writes the saved position back to `sepc` and the assembly restores `t1` and `a0` from their slots. The store can now consume both operands. The kernel preserves a wider register set than our local calculation required because it must handle user code whose later uses it generally cannot infer.
+
+**A store that fails.** Give the counter page read permission but deny writes. The load and addition can still succeed. On a system using [Sv32 page permissions](https://docs.riscv.org/reference/isa/v20260120/priv/supervisor.html#sv32), with an otherwise valid user mapping, an attempted store to that read-only page raises a store page fault. For this naturally aligned word and a precise fault, the counter remains 12 and the result available to the handler is 13. A handler that can legitimately resolve the fault may arrange a writable mapping and retry the store. A system may also report the fault and terminate the program. A successful addition does not guarantee a completed update.
+
+## Keeping several increments in one register
+
+A value can remain live across many instructions. This permits an optimization when a program has exclusive use of a counter and only the final word needs to be observable. Load once, update the register several times and store once. We can prove what this saves and exactly what a reader loses.
+
+Suppose the count starts at 12 and four events each contribute one. Keep one addition per event so that we can inspect the intermediate results. This straight-line sequence omits event processing, loop control and address setup.
+
+```text
+lw   x6, 0(x10)
+addi x6, x6, 1
+addi x6, x6, 1
+addi x6, x6, 1
+addi x6, x6, 1
+sw   x6, 0(x10)
+```
+
+<Figure
+  src="/images/os/intermediates/batch.webp"
+  alt="Register x6 takes values 13, 14, 15, 16 and 16. The memory word M takes values 12, 12, 12, 12 and 16."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 17.6</strong> The first four columns follow the four additions. The shaded column follows the single store. A memory reader has no opportunity to obtain 13, 14 or 15 from these writes.</>}
+/>
+
+For a general batch, let $n$ be the value loaded and $j$ the number of additions already completed. Until the store, the following relation is an invariant of the sequence. Write $r(j)$ for the current value of `x6`.
+
+$$
+\begin{aligned}
+r(j)&=(n+j)\bmod Q,\\
+M[a]&=n.
+\end{aligned}
+$$
+
+At $j=0$ the load establishes the relation. If it holds at $j$, the next addition reads $r(j)$ and adds one. Discarding whole multiples of $Q$ before adding one does not change the final remainder. The new value is therefore $(n+j+1)\bmod Q$. The addition writes no memory. This proves both statements by induction, provided that the code between additions preserves the temporary and nobody changes the word. The final store transfers the last register value to the word.
+
+Let $N$ be the number of events and $k$ the maximum number handled per batch. Both are positive integers. Each batch except possibly the last contains $k$ events. The number of batches $g$ is $N/k$ rounded up, since even a partly filled final batch requires a load and a store. Let $I$ count executed counter instructions and $V$ count the bytes specified by explicit counter data accesses.
+
+$$
+\begin{aligned}
+g&=\left\lceil N/k\right\rceil,\\
+I&=N+2g,\\
+V&=8g\ \text{bytes}.
+\end{aligned}
+$$
+
+Every event contributes one addition. Each batch contributes two more instructions, and each of those transfers one four-byte word. For $N=10$ and $k=4$, the batches contain 4, 4 and 2 events. The resulting counts are $I=10+2\cdot3=16$ instructions and $V=8\cdot3=24$ bytes. With $k=1$ the same model gives 30 instructions and 80 bytes. These are architectural counts. They exclude instruction fetches and do not measure traffic to DRAM or elapsed time.
+
+Starting from 12, the three stores in the batched version write 16, 20 and 22. The unbatched version writes every integer from 13 through 22. The final words agree, but a caller that needs an updated memory count after every event cannot substitute one schedule for the other. Even without a concurrent thread, a callback that reads the counter after event 3 would see 12 instead of 15. The optimization requires a contract about when intermediate values may be observed.
+
+## Two correct register traces can lose an increment
+
+Now remove the assumption of exclusive access. Give two threads, A and B, separate register states and the same counter word. Each executes the original three instructions exactly once. Context switches preserve all registers correctly. For a precise enumeration, assume a single processor switches threads only between instructions and each load obtains the value of the latest preceding store to the word, or 12 if there has been none. This is an instruction-level model with sequentially consistent accesses to the counter.
+
+Represent a schedule by six letters. Each occurrence of a letter executes that thread's next instruction. Its first occurrence is a load, its second an addition and its third a store. The program order within each thread never changes.
+
+<Figure
+  src="/images/os/intermediates/order.webp"
+  alt="The six steps A A A B B B finish with 14. The steps A B A B A B finish with 13. The three B steps in each row are shaded."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 17.7</strong> In the first row B loads after A stores. In the second row both loads finish before either store, so both additions start from 12.</>}
+/>
+
+In `AAABBB`, A loads 12, computes 13 and writes 13. B then loads 13, computes 14 and writes 14. In `ABABAB`, A loads 12 and B loads 12. Both private copies become 13. A stores 13. B then stores its own 13. The second store completes normally but adds nothing to what is already in memory. This is a **lost update**.
+
+The exact failure condition in this model is that **both loads occur before the first store**. If they do, both registers hold 12 immediately after their respective loads. Both additions must then produce 13. Neither store can produce 14. Conversely, if one load occurs after the first store, it reads 13. Its thread still has its own addition and store to perform, so it must write 14 last. These two cases cover every schedule.
+
+Choose the three positions occupied by A from the six available positions. All other positions belong to B. There are six choices for the first selected position, five for the next and four for the last. Each set of three positions has been counted $3\cdot2\cdot1$ times by that ordered selection. The number of distinct schedules is therefore
+
+$$
+\binom{6}{3}
+=\frac{6\cdot5\cdot4}{3\cdot2\cdot1}
+=20.
+$$
+
+Since the load is the first instruction of each thread and the store is the last, placing one thread's load after the other's store requires the complete order `AAABBB` or `BBBAAA`. Those two schedules finish with 14. The other 18 finish with 13. The ratio $18/20$ would be a failure probability only under a uniform distribution over schedules. A real scheduler need not give these orders equal weight.
+
+Each individual [naturally aligned word access](https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html#ldst) is guaranteed to be atomic in this example. No load ever observes a word made from partially written bytes. The lost update comes from the lifetime of a value between operations. A thread can faithfully restore its saved register and find that its copy no longer represents the latest shared count.
+
+## Making the read and the update indivisible
+
+An **atomic read-modify-write** performs the read and the dependent update as one indivisible operation on the selected memory location. For comparison, enable the RISC-V [atomic memory operations extension, Zaamo](https://docs.riscv.org/reference/isa/v20260120/unpriv/a-st-ext.html#sec:amo), and assume the aligned word lies in memory that supports the operation. Put the increment 1 in `x7` and keep 8192 in `x10`. Each thread now executes
+
+```text
+amoadd.w x6, x7, (x10)
+```
+
+The instruction `amoadd.w` reads the old word, adds the low word of `x7` and stores the low 32 bits of the sum to the same address. Its destination `x6` receives the **old** value. For one operation let $v$ be the value of the word at the operation's position in the atomic order. With a prime denoting the result,
+
+$$
+\begin{aligned}
+R_6'&=v,\\
+M[a]'&=(v+R_7)\bmod Q.
+\end{aligned}
+$$
+
+<Figure
+  src="/images/os/intermediates/atomic.webp"
+  alt="If A performs its atomic addition first it receives 12 and stores 13. B then receives 13 and stores 14. The two occurrences of 13 are shaded."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 17.8</strong> The value stored by the first operation becomes the old value returned by the second. Neither thread needs to reload the word to determine which value it received.</>}
+/>
+
+With only these two operations on the counter and both succeeding, the first returns 12 and writes 13. The second returns 13 and writes 14. Reversing their order exchanges which thread receives which value. The final count remains 14. This proof depends on the atomic operation reading the word at its own turn, so the second operation cannot use a private copy of 12 prepared before the first update.
+
+There is still a difference from the original single-threaded calculation. That calculation left 13 in `x6` after the first store. The atomic instruction leaves 12 there. If a thread needs the new value produced by **its own** increment, it can add one to the returned value in a register. A fresh load could already see 14 after the other thread runs. The distinction affects programs that allocate consecutive numbers to callers.
+
+With the address and increment already available, each ordinary update uses three instructions and each atomic update uses one. The second version needs an additional register input and a supported memory operation. If the caller also needs the new value in `x6`, it needs the extra arithmetic just described. Instruction counts alone cannot predict the relative latency of contended operations. Furthermore, the plain atomic instruction shown here has no acquire or release annotation. Updating this one word atomically supplies no general ordering guarantee for a separate text buffer. A program that needs a consistent view of both objects must coordinate access to both.
+
+## Checking the instruction boundaries against execution
+
+The distinction between the three states can be tested directly. I assembled the ordinary sequence with GNU assembler 2.42 for RV32I and ran it in Unicorn 2.1.4 in 32-bit RISC-V mode. I placed code at 4096, the count at 8192 and a neighboring word containing 77 at 8196. The machine code bytes in increasing address order were `03 23 05 00`, `13 03 13 00` and `23 20 65 00`. The middle group is the same addition decoded in Lesson 16.
+
+After each instruction I recorded the program counter, `x6` and the four counter bytes. The three register and word pairs were $(12,12)$, $(13,12)$ and $(13,13)$. Changing the extra reload destination from `x7` to `x6` changed the final count from 13 to 12. With a read-only counter mapping, the emulator reported a write protection error at 4104 with the pair still at $(13,12)$. Allowing the write and executing only the store produced $(13,13)$. This tests the emulator's permission handling. The xv6 discussion follows the kernel source and does not assume that the emulator ran that kernel.
+
+For the two-thread model I alternated between two saved CPU contexts using one shared memory mapping. Enumerating all twenty schedules yielded eighteen final values of 13 and two of 14. I assembled the atomic instruction separately with the A extension enabled. Two successive executions returned 12 and 13 and left the word at 14. The test checks those state changes in a particular order. The reason both orders work follows from the atomic operation's specified behavior.
+
+One more observation connects register contents to control flow. Append `lw x7, 0(x10)` as a fourth instruction at 4108. It loads 13 and leaves `x6` and the word unchanged. Immediately before and after that load the pair is $(13,13)$. Yet the program has advanced to a different instruction address. The next lesson traces how the program counter distinguishes those two states and why four bytes of progress say nothing by themselves about execution time.
