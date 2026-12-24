@@ -1,0 +1,299 @@
+---
+title: "The Program Counter and Sequential Execution"
+slug: the-program-counter-and-sequential-execution
+lessonNumber: 18
+date: 2026-12-24
+summary: "Follow four RISC-V instructions from address 100. Shorten one instruction, trace a store across a page boundary, and calculate how the same sequence of addresses can take different numbers of clock cycles."
+---
+
+The **program counter** (PC) is the processor register that identifies the address of the current instruction. When that instruction completes normally and execution continues in sequence, its encoded length determines the next address. A four-byte instruction at address 100 therefore takes us to 104. We will derive that update, identify when it fails, and show why a change of four bytes tells us nothing by itself about the elapsed time.
+
+In [Lesson 17](/os/registers-and-intermediate-results/) a counter had reached 13 in both a register and memory. One instruction was still left to execute. We will use that last instruction to distinguish two apparently identical states, then change the encoding of a single addition. The shorter encoding saves two bytes and moves the store to a position where a seemingly reasonable restart address silently skips the write.
+
+## The current instruction and its sequential successor
+
+The [RISC-V programmer's model](https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html#1-1-1-programmers-model-for-base-integer-isa) defines `pc` alongside the integer registers. At the boundary before an instruction executes, `pc` identifies the instruction about to run. At the boundary after it completes, the successor is now current. Both statements refer to the same register at different times. A processor can also keep internal addresses for work it has started in advance. We will distinguish those from the architectural PC.
+
+Start with **RV32I**, the base 32-bit integer instruction set. A memory address selects one byte. The [base instruction formats](https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html#1-1-2-base-instruction-formats) all occupy 32 bits, so dividing by eight bits per byte gives four bytes per instruction. They start at addresses divisible by four. Assume an executable region beginning at decimal address 100. The small addresses in this lesson belong to an example address space.
+
+Here are the three instructions that increment a counter, followed by the fourth instruction proposed at the end of Lesson 17. We moved the code from 4096 to 100 to make the address calculations easier to follow. The counter stays at 8192.
+
+```text
+lw   x6, 0(x10)
+addi x6, x6, 1
+sw   x6, 0(x10)
+lw   x7, 0(x10)
+```
+
+<Figure
+  src="/images/os/pc/layout.webp"
+  alt="Four adjacent four-byte instructions start at 100, 104, 108 and 112. Their operations are lw, addi, sw and lw."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 18.1</strong> The shaded addition starts at 104 and occupies addresses 104 through 107. The four instructions together occupy 16 bytes. The first address after them is 116.</>}
+/>
+
+Call the first address $p_0$. Use $p_k$ for the PC after $k$ instructions have completed, so $p_1$ is the address of the second instruction. Let $\ell_k$ be the encoded length in bytes of the instruction starting at $p_k$. It occupies the half-open interval $[p_k,p_k+\ell_k)$, which includes the left endpoint and excludes the right. The address of the last byte is $p_k+\ell_k-1$. Adding one more byte position gives the first possible successor without a gap or overlap.
+
+For ordinary sequential execution, also called **fall-through**, this yields
+
+$$
+p_{k+1}=p_k+\ell_k.
+$$
+
+For $p_0=100$ and $\ell_0=4$, the occupied positions are 100, 101, 102 and 103. Address 104 is the first unoccupied position. Incrementing the PC by one would select the second byte of the same instruction. Incrementing it by eight would skip the addition.
+
+For now, assume that all instructions complete, no control transfer or trap intervenes, and the addresses do not wrap. These assumptions make the recurrence precise. We can relax each one separately.
+
+## Fetch, decode and execute at four addresses
+
+An **instruction fetch** obtains the encoded operation at the PC. **Decode** identifies its operands and operation. **Execution** uses the operands to compute a result or access memory. We will track their architectural effects in order. These are logical tasks. A processor designer can divide them across clock cycles in several ways.
+
+Let $R_i$ be the unsigned value of integer register number $i$ (for example, $R_6$ is the value in `x6`), and let $M[a]$ be the 32-bit word accessible at byte address $a$ in ordinary little-endian data memory. Set $R_{10}=8192$, $R_6=R_7=0$ and $M[8192]=12$. Assume that the four counter bytes are readable and writable, with no competing accesses. The code bytes below are hexadecimal in order of increasing address.
+
+**1. Load at 100.** The bytes at the PC are `03 23 05 00`. As in [Lesson 16](/os/data-and-instruction-decoding-in-rv32i/), placing the lowest-addressed byte in the low eight bits gives the instruction word `0x00052303`. The low seven bits have value 3, selecting the load family. Bits 14 through 12 have value 2, selecting a word load. The destination field selects `x6`, the base field selects `x10` and the displacement is zero.
+
+<Figure
+  src="/images/os/pc/fetch.webp"
+  alt="Instruction bytes 03 23 05 00 at addresses 100 through 103 encode lw x6, 0(x10)."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 18.2</strong> The first byte contains the load opcode. All four bytes describe the operation. The value to load is elsewhere, at the address held in x10.</>}
+/>
+
+There are two address calculations. The data address is $R_{10}+0=8192$. The successor address is $100+4=104$. The processor reads the word `0C 00 00 00` at the data address, writes 12 to `x6` and continues at 104. The [distinction between implicit instruction fetch and explicit data access](https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html#memory) explains why reading four data bytes at 8192 does not send execution to 8196.
+
+**2. Add at 104.** The bytes `13 03 13 00` encode `addi x6, x6, 1`. The old register value is 12. The immediate, a constant encoded in the instruction, is one. The sum 13 fits in 32 bits. Only `x6` changes among the integer registers and the word at 8192 is still 12. This instruction makes no explicit data access. The PC still advances four bytes, reaching 108.
+
+**3. Store at 108.** The bytes `23 20 65 00` encode `sw x6, 0(x10)`. The store takes its address from `x10` and its value from `x6`. It writes `0D 00 00 00` to 8192 through 8195. It preserves both source registers and advances to 112.
+
+**4. Reload at 112.** The bytes `83 23 05 00` encode `lw x7, 0(x10)`. Only the high bit of the first byte differs from the first load. That bit belongs to the destination register field. The data address is still 8192. The word now contains 13, so `x7` receives 13 and the PC reaches 116.
+
+The four instructions performed three explicit word accesses, totaling $3\cdot4=12$ bytes of data access widths. The instruction sequence occupied $4\cdot4=16$ bytes of code. Neither sum counts physical transfers on a memory bus. Reuse of a cache line, speculative fetches and the width of a memory interface can change those transfers.
+
+## What can be inferred from a PC trace
+
+An observation of a running program reveals only the state it records. Suppose a debugger prints `x6` and the counter word after every instruction. Its last two records are both $(13,13)$. Adding the PC to the observation distinguishes them.
+
+<Figure
+  src="/images/os/pc/observe.webp"
+  alt="At PC 112 and PC 116 both x6 and the memory word at 8192 contain 13. Only the displayed PC changes."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 18.3</strong> At 112 the final load is pending. At 116 the load has completed. Register x7, omitted from these columns, changed from zero to 13.</>}
+/>
+
+Even recording all integer registers would not always settle the question. Initialize `x7` to 13 instead of zero and repeat the sequence. The last load now replaces 13 with 13. Immediately before and after that instruction, all integer register values and all ordinary memory bytes agree. A successful load still occurred. The PC identifies a difference that those other observations cannot detect.
+
+In this particular block we can recover the number of completed instructions from the PC. Every successful step contributes four bytes, so the recurrence gives
+
+$$
+\begin{aligned}
+p_k&=p_0+4k,\\
+k&=\frac{p_k-p_0}{4}.
+\end{aligned}
+$$
+
+The coefficient 4 has units of bytes per instruction. Subtracting two byte addresses gives a displacement in bytes. Dividing by four bytes per instruction yields a count of instructions. For 112 we get $(112-100)/4=3$. For 116 the result is four. The first count describes how many instructions have finished when the fourth becomes current.
+
+**Proof and limits.** At $k=0$ the displacement is zero. If the formula holds at $k$, the next sequential four-byte instruction adds four and produces $p_0+4(k+1)$. Induction proves the relation for every such step. The address modulo four stays constant. Starting at 100, we can therefore rule out 106 as a boundary of this particular fixed-width path. Finding an address divisible by four is only a necessary test. It cannot by itself prove which path reached that address.
+
+The integer formula also assumes no wrap. RV32 has a [circular address space](https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html#memory) of $2^{32}$ byte positions. At the last aligned word, `0xFFFFFFFC`, the first byte has numeric address $2^{32}-4$. A sequential four-byte step gives $2^{32}$, whose low 32 bits are zero. Subtracting the original address from zero using ordinary integer subtraction would produce a large negative displacement. The correct one-step address calculation is modulo $2^{32}$. Whether a fetch at zero is permitted is a separate condition.
+
+## Mixed instruction lengths and the first incorrect address
+
+Changing instruction length changes the successor even when the data operation stays identical. Enable the RISC-V compressed instruction extension, giving **RV32IC**. In this configuration 16-bit and 32-bit instructions can coexist, and an instruction can begin at any two-byte-aligned location subject to access permissions and valid encoding.
+
+Replace the addition with [`c.addi x6, 1`](https://docs.riscv.org/reference/isa/v20260120/unpriv/c-st-ext.html#27-1-5-2-integer-register-immediate-operations). This form uses the same register as both source and destination and a small signed immediate. It performs the same addition on `x6`. The assembler emits `05 03` in place of `13 03 13 00`. The two loads and the store remain four bytes each. Their [compressed register-based formats](https://docs.riscv.org/reference/isa/v20260120/unpriv/c-st-ext.html#27-1-2-compressed-instruction-formats) have only three bits per register index and select `x8` through `x15`. The base `x10` qualifies, but the data registers `x6` and `x7` do not. The separate stack-based forms would require `x2` as the base.
+
+```text
+lw   x6, 0(x10)
+c.addi x6, 1
+sw   x6, 0(x10)
+lw   x7, 0(x10)
+```
+
+At an established instruction start, the [RISC-V length encoding](https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html#base-instruction-length-encoding) lets us distinguish these two lengths. The low two bits of each valid base instruction here are `11`. The compressed addition begins with `05`, whose low two bits are `01`. In a stream restricted to valid 16-bit and 32-bit encodings this is enough to choose the step size. Longer instruction encodings would require further tests. Classifying the length also does not validate the operation or prove that we started at a boundary.
+
+For varying lengths, repeatedly substitute the recurrence. Let $j$ index the instructions already completed, starting at zero. The PC after $k$ steps is the start address plus their total encoded length.
+
+$$
+p_k=p_0+\sum_{j=0}^{k-1}\ell_j.
+$$
+
+At $k=0$ the sum is empty. Each new term is precisely the width consumed by the next step. With lengths 4, 2, 4 and 4 bytes, the successive displacements from 100 are 0, 4, 6, 10 and 14.
+
+<Figure
+  src="/images/os/pc/mixed.webp"
+  alt="The fixed-width PC trace is 100, 104, 108, 112, 116. With a compressed addition the trace is 100, 104, 106, 110, 114."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 18.4</strong> Columns align by the number of completed instructions. The first difference appears after the addition. Each later boundary stays two bytes earlier.</>}
+/>
+
+The code shrinks by $(16-14)/16=1/8$, or 12.5 percent. Both versions still perform four instructions and leave `x6`, `x7` and the counter equal to 13. Dividing the displacement 14 by four produces 3.5, which exposes the broken fixed-width assumption.
+
+Even an integral quotient can mislead. For $k$ instructions of which $s$ are two bytes long, the other $k-s$ occupy four bytes each. The total displacement $D$ is
+
+$$
+\begin{aligned}
+D&=2s+4(k-s)\\
+ &=4k-2s.
+\end{aligned}
+$$
+
+A displacement of eight bytes could mean two four-byte instructions, three instructions of lengths 2, 2 and 4, or four two-byte instructions. The final PC determines the count only with additional information about the path and its widths. We can realize the four-instruction case with this same computation. If two registers are free for the example, replace `x6` with `x8` and `x7` with `x9` throughout. GNU assembler 2.42 with RV32IC enabled produced four two-byte instructions. Starting at 100, the PC reached 102, 104, 106 and 108. The counter still became 13. The results now occupy different registers, so surrounding code must agree on those choices.
+
+## Reconstructing one instruction from two fetch words
+
+A processor can fetch aligned words even when the instruction being decoded starts halfway through a word. The mixed-width store begins at 106 and occupies 106 through 109. The aligned four-byte word containing its start covers 104 through 107. The remaining two bytes are in the word that begins at 108.
+
+<Figure
+  src="/images/os/pc/split.webp"
+  alt="The word at 104 contains 05 03 23 20. The word at 108 contains 65 00 83 23. Shaded bytes 23 20 and 65 00 form one store."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 18.5</strong> The upper row starts with the compressed addition. The lower row ends with the beginning of the final load. Only the shaded halves belong to the store at 106.</>}
+/>
+
+Let $B$ be the width in bytes of an aligned block, $p$ the instruction start and $\ell$ its positive length. The offset $r=p\bmod B$ is the number of bytes in the first block before the instruction starts. Counting from the start of that block, the final byte has index $r+\ell-1$. Integer division by $B$ gives the index of the last block relative to the first. Adding one converts that zero-based index into the number $F$ of distinct blocks containing the instruction.
+
+$$
+F=1+\left\lfloor
+\frac{r+\ell-1}{B}
+\right\rfloor.
+$$
+
+For the store, $B=4$, $r=106\bmod4=2$ and $\ell=4$. We get $F=1+\lfloor5/4\rfloor=2$. The preceding addition has $r=0$ and $\ell=2$, so it fits in one block. An instruction ending exactly at the boundary also fits. For $r=2$ and $\ell=2$, the final index is 3. Omitting the subtraction of one would wrongly count the block starting just beyond the instruction.
+
+These counts apply to the byte ranges. The fetch hardware may reuse a word already in a buffer. In our mixed sequence the four instructions use 1, 1, 2 and 2 aligned words individually. Summing gives six references, but their union contains just four word starts, 100, 104, 108 and 112. The fixed-width version also spans four aligned words. With a buffer that reads each required word once and makes no extra requests, both versions request 16 bytes even though one contains only 14 useful bytes.
+
+**A wrong restart that still decodes.** Suppose execution has completed the compressed addition at 104. A routine that assumes four-byte steps resumes at 108 instead of 106. It sees `65 00`, the second half of the store. The low two bits of `65` are `01`. Starting there, a compressed decoder consumes two bytes and interprets the halfword as `0x0065`.
+
+In this encoding bits 15 through 13 are zero, the register field in bits 11 through 7 is zero and bit 12 is zero. Bits 6 through 2 give the low five immediate bits, $101$ divided by four and rounded down, or 25. Here 101 is the decimal value of `65`. The zero register field and nonzero immediate select a [compressed hint encoding](https://docs.riscv.org/reference/isa/v20260120/unpriv/c-st-ext.html#27-1-5-5-nop-instruction). It advances the PC without changing the ordinary registers or the counter. The next PC is $108+2=110$, which happens to be the intended next instruction boundary.
+
+The final load at 110 now obtains 12 from memory. Execution reaches 114 with `x6` equal to 13, `x7` equal to 12 and the word still 12. The correct execution also reaches address 114 with all three values equal to 13. The two address traces diverge for a single instruction and rejoin at 110. Checking the final PC, or even the number of completed instructions, misses the lost store.
+
+## A page fault can identify two different instruction addresses
+
+The block calculation also applies to virtual memory pages. A page is a range of virtual addresses governed by a mapping with access permissions. Consider user execution under [RISC-V Sv32 translation](https://docs.riscv.org/reference/isa/v20260120/priv/supervisor.html#sv32) with 4 KiB pages. Each page contains $4\cdot1024=4096$ bytes. Place the mixed-width sequence at 4088 instead of 100, leaving the data word at 8192. Assume that the first code page permits execution and the counter page permits data reads and writes.
+
+The load starts at 4088 and the compressed addition at 4092. After both complete, `x6` holds 13 and the word remains 12. The next instruction begins at $4088+4+2=4094$. Its first two bytes are at the end of page 0, which covers 0 through 4095. Its last two bytes are at the start of page 1.
+
+<Figure
+  src="/images/os/pc/page.webp"
+  alt="The store occupies addresses 4094 to 4097. Bytes 23 20 are on page 0 and bytes 65 00 are on page 1."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 18.6</strong> The store starts at 4094. If the shaded page lacks execute permission, the first inaccessible part of the instruction begins at 4096. The store’s data address is 8192.</>}
+/>
+
+Using $B=4096$, $r=4094$ and $\ell=4$ gives $F=1+\lfloor4097/4096\rfloor=2$. If both pages permit the fetch, the processor can assemble the instruction and store 13 to 8192. The final load starts at 4098 and execution continues at 4102. If the second page is instead mapped without execute permission, an instruction page fault prevents the store from completing. Reading the first two bytes has not written half the counter.
+
+Assume the exception is taken into supervisor mode. Two registers can then report different aspects of the failure.
+
+- [`sepc`](https://docs.riscv.org/reference/isa/v20260120/priv/supervisor.html#11-1-1-7-supervisor-exception-program-counter-sepc-register) identifies the beginning of the interrupted or faulting instruction. For this fault that address is 4094.
+- [`stval`](https://docs.riscv.org/reference/isa/v20260120/priv/supervisor.html#11-1-1-9-supervisor-trap-value-stval-register) can provide additional fault information. When the implementation supplies a nonzero fault address for this split instruction fetch, it identifies the portion that failed, here 4096. Software cannot assume that every platform supplies a nonzero value.
+
+The handler itself executes at a separate address. If it can legitimately resolve the fault and preserve the interrupted state, it can arrange to retry the instruction beginning at 4094. After execute permission has been restored, resuming at 4096 would repeat the error in the previous section, this time at a page boundary. The bytes there are again `65 00`. They would advance execution to 4098 while leaving the counter at 12.
+
+Compare this with a **data** page fault. Permit both code pages but deny writes to the counter page. The processor can now obtain and decode the entire store. The attempted write to 8192 fails. The saved instruction address is still 4094, but the exception is a store page fault and a reported nonzero fault address identifies 8192. The [supervisor cause register](https://docs.riscv.org/reference/isa/v20260120/priv/supervisor.html#scause), `scause`, distinguishes the two failures. With its interrupt flag clear, exception code 12 identifies the instruction page fault and code 15 identifies the store or atomic-operation page fault.
+
+## The fetch address can run ahead of the current instruction
+
+A processor can overlap the work of several instructions. A **pipeline** divides that work into stages so that one stage can process a later instruction while another stage is still working on an earlier one. This changes the relationship between a memory request and a completed instruction. Consider the original four-byte sequence at 100 again.
+
+Suppose the first load has computed the address 8192 and is waiting for the data. The instruction bytes at 104 do not depend on that data. The processor can obtain those bytes early. The addition itself needs the returned 12 before it can produce 13. This is a **data dependence**. The store in turn needs that 13, and the final load must obtain the value consistent with the preceding store to the same address.
+
+The [Ibex instruction fetch documentation](https://ibex-core.readthedocs.io/en/latest/03_reference/instruction_fetch.html) gives a concrete implementation. In its prefetch-buffer configuration, the processor requests instruction words ahead of execution. A first-in, first-out queue keeps fetched instructions with their addresses. Its external instruction interface uses word-aligned requests. Internally the processor can assemble an instruction from two words and expand a compressed instruction before passing it to the next stage.
+
+<Figure
+  src="/images/os/pc/queue.webp"
+  alt="An illustrative queue pairs address 104 with addi x6, x6, 1, address 108 with sw x6, 0(x10), and address 112 with lw x7, 0(x10)."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 18.7</strong> The shaded entry is first in this example queue. Later entries can be available before the addition executes. This is a possible queue state, not a measured trace.</>}
+/>
+
+Why keep the address with each entry? Suppose the queue contains the three instructions shown while the first load waits. Once space becomes available, the next sequential request could concern 116, the head entry belongs to 104, and the operation still awaiting a data response belongs to 100. If the load reports an exception, the machine must attribute the fault to the load. Substituting either 104 or 116 would report the wrong instruction.
+
+The compressed case gives a second reason. Expansion can turn `c.addi x6, 1` into an internal operation with the effect of `addi x6, x6, 1`. The original instruction at 104 still ends at 106. The implementation must preserve enough information to distinguish that boundary from 108, for example by tracking the original length or the address of the following entry. An expanded operation's internal width cannot determine the distance between the original encoded instructions.
+
+When control changes, queued instructions from the abandoned path may have to be discarded. Ibex documents flushing its prefetch buffer on redirects such as jumps and exceptions. A trace of fetch requests can therefore include addresses whose instructions never complete. The [RISC-V counter specification](https://docs.riscv.org/reference/isa/v20260120/unpriv/counters.html#6-1-1-zicntr-extension-for-base-counters-and-timers) distinguishes **retirement**, the architectural completion of an instruction, from earlier work. An instruction that causes a synchronous exception does not increment the retired-instruction count. Fetching bytes for the faulting store and then retrying it successfully represents one retirement of that store.
+
+## Calculating elapsed cycles for the same four instructions
+
+The architectural PC sequence constrains the order of effects. It leaves room for different completion times. To calculate an elapsed time we must add assumptions about the processor, its memory responses and the clock.
+
+The default [two-stage Ibex pipeline](https://ibex-core.readthedocs.io/en/latest/03_reference/pipeline_details.html) has an instruction fetch stage and a combined decode and execute stage. Loads and stores can hold the latter stage while waiting for responses. We will use a simplified two-stage model to expose the arithmetic. The particular latencies below are chosen inputs. They are neither a benchmark nor a prediction for an Ibex system.
+
+Assume an empty pipeline at the start of cycle 1. The first fetch takes that cycle. Subsequent fetches can overlap execution and always supply the next instruction in time. The combined stage processes one instruction at a time, in order. A result completed at the end of one cycle is available to the next instruction in the following cycle. There are no extra delays beyond the stage occupancies specified below. Stop the measurement at the end of the final load.
+
+Number the four instructions from 1 through 4 for this calculation. Let $d_i$ be the positive number of cycles that instruction $i$ occupies the combined stage. Let $C_i$ be the cycle number at whose end that instruction completes. Put $C_0=1$ to account for the initial fetch. Instruction $i$ starts in cycle $C_{i-1}+1$. Counting $d_i$ consecutive cycles from that start gives
+
+$$
+\begin{aligned}
+C_i&=(C_{i-1}+1)+d_i-1\\
+   &=C_{i-1}+d_i,\\
+C_4&=1+\sum_{i=1}^{4}d_i.
+\end{aligned}
+$$
+
+**Case A.** Give each data access two cycles in the combined stage and the addition one. The first load occupies cycles 2 and 3. The addition uses cycle 4. The store occupies 5 and 6. The last load occupies 7 and 8. Adding a separate fetch cycle for every instruction would count cycles twice because the later fetches overlap work already included in the sum.
+
+**Case B.** Change just the first data response. Its load now occupies five cycles instead of two. It executes in cycles 2 through 6. The addition cannot proceed until cycle 7. The store completes at the end of cycle 9 and the last load at the end of cycle 11.
+
+<Figure
+  src="/images/os/pc/cycles.webp"
+  alt="Completion cycles for the load, addition, store and final load are 3, 4, 6, 8 in case A and 6, 7, 9, 11 in case B."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 18.8</strong> Each column refers to the same instruction address in both cases. Three extra cycles for the first load delay every later completion by three cycles under the stated model.</>}
+/>
+
+The two traces end at 116 after the same four instructions. Their total cycle counts are $1+2+1+2+2=8$ and $1+5+1+2+2=11$. Divide the cycle count by the number of retired instructions $N$ to obtain the average cycles per instruction, or CPI, over this interval. Let $f$ be a constant clock frequency in cycles per second, and let $T$ be elapsed time in seconds.
+
+$$
+\begin{aligned}
+\mathrm{CPI}&=\frac{C_4}{N},\\
+T&=\frac{C_4}{f}
+  =\frac{N\,\mathrm{CPI}}{f}.
+\end{aligned}
+$$
+
+With $N=4$ the averages are $8/4=2$ and $11/4=2.75$ cycles per instruction. At an assumed 500 MHz, $f=500\cdot10^6$ cycles per second, so each cycle lasts $2\cdot10^{-9}$ seconds, or 2 ns. The two intervals take 16 ns and 22 ns. The relative increase is $(22-16)/16=0.375$, or 37.5 percent. The code size, counter result and PC sequence are unchanged.
+
+These averages include the initial fetch because the measurement began with an empty pipeline. A longer sequence can spread that one cycle over more instructions. If a later fetch misses its deadline, the recurrence also needs an extra waiting term. A four-byte change in PC supplies neither of those timing inputs.
+
+## Two paths with the same start and end addresses
+
+The fixed-width formula for recovering an instruction count has one remaining premise. Every instruction must fall through. Replace the initial load by a conditional branch and supply the initial value of `x6` directly. This short variant tests the formula. It implements a different operation from the original counter update.
+
+```text
+beq  x6, x0, skip
+addi x6, x6, 1
+skip:
+sw   x6, 0(x10)
+lw   x7, 0(x10)
+```
+
+The label `skip` names the store at 108 and occupies no bytes. The register `x0` always reads as zero. The [branch-if-equal instruction](https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html#1-1-5-2-conditional-branches) at 100 compares `x6` with `x0`. If they agree, it adds the encoded byte displacement 8 to the branch's own address. Otherwise it falls through by four bytes.
+
+With `x6` initially 12, the comparison fails. Execution visits 100, 104, 108 and 112, then reaches 116. The store writes 13. With `x6` initially zero, the comparison succeeds. Execution visits 100, 108 and 112, then reaches 116. The skipped addition never changes `x6`, so the store writes zero. The same displacement of 16 bytes now corresponds to either four or three completed instructions.
+
+To account for the difference, let $N$ be the number of retired instructions on a completed path and $p_i$ the address before its zero-based step $i$. Let $\delta_i$ be the difference in bytes between the actual successor and the fall-through address. Assume no traps or address wrap. For four-byte encodings,
+
+$$
+\begin{aligned}
+\delta_i&=p_{i+1}-(p_i+4),\\
+p_N-p_0&=4N+\sum_{i=0}^{N-1}\delta_i.
+\end{aligned}
+$$
+
+The second line follows by summing the first. Every interior PC appears once as a successor and once as a starting address, so those terms cancel. On the untaken path all corrections are zero. On the taken path the first correction is $108-(100+4)=4$ bytes. The other two are zero, giving $4\cdot3+4=16$ bytes. The correction is four even though the branch displacement is eight, because the ordinary four-byte step was already counted.
+
+**Execution check.** I assembled the fixed-width and mixed-width examples with GNU assembler 2.42 for RV32I and RV32IC respectively. I ran the machine code in Unicorn 2.1.4 in 32-bit RISC-V mode, recording instruction starts, register values and data accesses. Both versions read, wrote and reread the word at 8192. With the start at 100 they stopped at 116 and 114 respectively. Moving the mixed sequence to 4088 with both code pages executable gave starts 4088, 4092, 4094 and 4098, then 4102.
+
+For the incorrect restart I explicitly resumed at 108 after the compressed addition. The trace contained two data reads and no data write. The final word was 12. The two branch paths likewise reproduced the three-step and four-step results. The page-fault register values above follow from the privileged specification. The cycle counts follow from the stated timing assumptions. The emulator checks the instruction effects and addresses.
+
+For the next lesson, the important new input to the PC update is the comparison result. An editor counting characters must decide whether to advance to another character or finish. Even an empty document requires that decision before the first character can be read.
