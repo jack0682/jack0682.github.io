@@ -1,0 +1,378 @@
+---
+title: "Conditional Branches and Loop Termination"
+slug: conditional-branches-and-loop-termination
+lessonNumber: 19
+date: 2026-12-25
+summary: "Count two Korean syllables with three end tests and two byte loads. Trace the RISC-V branches, prove the loop stops at the right address, and find the exact instruction that fails on truncated text."
+---
+
+A **conditional branch** compares values and uses the result to select the next instruction address. A **loop** uses a path back to earlier instructions to repeat a computation. In this lesson an editor counts the two syllables of a Korean word. Its loop tests for the end three times, reads two bytes from a six-byte document and never reads the address marking the end. We will derive all three counts and prove when the program can safely stop on an equality test.
+
+In [Lesson 18](/os/the-program-counter-and-sequential-execution/) a branch took one of two paths through a short sequence. Here the processor executes the same branch several times with different register contents. The main problem is to explain why those contents eventually select the exit and why the answer is correct when they do.
+
+## A document with six bytes and two scalar values
+
+The editor receives a range of memory containing **validated UTF-8**. It must count Unicode scalar values in exactly that range. A scalar value is a Unicode code point outside the surrogate range. The bytes must remain unchanged throughout the scan. The caller adds the byte length to the start address and passes both the start and the resulting end address to the loop. The editor has no stored character count.
+
+Our example is the Korean word *bombi*, meaning spring rain, written as two precomposed syllables. The first is `U+BD04` and the second is `U+BE44`. Each fits the three-byte UTF-8 pattern `1110xxxx 10xxxxxx 10xxxxxx`. The [encoding rules](https://www.rfc-editor.org/rfc/rfc3629.html#section-3) place four high payload bits in the first byte and six more in each following byte.
+
+<Figure
+  src="/images/os/branches/rain.webp"
+  alt="The Korean word for spring rain has two syllables. Their bytes are EB B4 84 and EB B9 84, with the two EB bytes shaded."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 19.1</strong> Each shaded byte starts one scalar. The two lead bytes agree even though the syllables differ. A count can use their widths without recovering the full scalar values.</>}
+/>
+
+As a numerical check, remove the fixed prefix bits from `EB B4 84`. The payloads are 11, 52 and 4. Since a six-bit group has 64 possible values, appending each group multiplies the previous value by 64 and adds the next payload. The second syllable changes the middle payload from 52 to 57. Calling the two scalar numbers $s_1$ and $s_2$,
+
+$$
+\begin{aligned}
+s_1&=(11\cdot64+52)\cdot64+4\\
+   &=756\cdot64+4=48{,}388,\\
+s_2&=(11\cdot64+57)\cdot64+4\\
+   &=761\cdot64+4=48{,}708.
+\end{aligned}
+$$
+
+Those decimal numbers correspond to `U+BD04` and `U+BE44`. The editor could perform that calculation for every scalar. For counting alone, it needs to know where the next scalar begins. The distinction becomes useful when we choose which bytes to load.
+
+Let $a$ be the first byte address, $B$ the length in bytes and $e=a+B$ the **exclusive end**. The interval $[a,e)$ contains exactly the byte addresses $x$ satisfying $a\le x<e$. If $a=e$, it contains no bytes. Set $a=8192$ and $B=6$. The last byte is at $8192+6-1=8197$. The integer 8198 can be compared with another address even if the program has no permission to read a byte there. Assume all bytes of the range are readable and the addresses through $e$ fit in unsigned 32-bit registers without wrapping.
+
+The counting unit matters. Apply the [Unicode Hangul decomposition algorithm](https://www.unicode.org/versions/Unicode17.0.0/core-spec/chapter-3/#G56669) to the same two syllables. The first becomes three jamo, `U+1107 U+1169 U+11B7`. The second becomes two, `U+1107 U+1175`. Each jamo occupies three bytes. The new sequence therefore contains 15 bytes and five scalars. The [default grapheme boundary rules GB6 and GB7](https://www.unicode.org/reports/tr29/#Grapheme_Cluster_Boundary_Rules) keep the leading consonant and vowel together and attach the trailing consonant where present. A cursor moving by extended grapheme clusters still takes two steps. Our loop must return five for this spelling. A requirement to count cursor steps would call for a different algorithm.
+
+## One branch selects either a load or the exit
+
+Use RV32I, the base 32-bit integer instruction set of RISC-V. Each instruction in this example is four bytes long. Two registers hold addresses in the document. Register `x10` holds $p$, the position at which the next scalar would start, and `x11` holds $e$, which stays fixed. Register `x12` holds $c$, the number of complete scalars counted so far.
+
+Place `beq x10, x11, done` at instruction address 100. The mnemonic `beq` means branch if equal. The assembler label `done` denotes code address 144. A label gives an address a name and occupies no instruction bytes. Let $P$ be the current program counter in bytes, $P'$ its successor and $d$ the signed byte displacement from the branch to its target. For this [conditional branch](https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html#1-1-5-2-conditional-branches), assuming normal execution,
+
+$$
+P'=
+\begin{cases}
+P+d & p=e,\\
+P+4 & p\ne e.
+\end{cases}
+$$
+
+The uppercase $P$ identifies code. The lowercase $p$ identifies document data. The branch compares the two **data addresses** and selects one of two **code addresses**. The target displacement is $144-100=44$ bytes. When the condition is true the processor adds 44 to 100. Adding it to 104 would incorrectly land at 148.
+
+<Figure
+  src="/images/os/branches/choice.webp"
+  alt="Comparing 8192 with 8198 gives a next PC of 104. Comparing 8198 with 8198 gives a next PC of 144."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 19.2</strong> The branch itself is at address 100 in both cases. Equality skips the load at 104 and selects the exit at 144.</>}
+/>
+
+We can recover the displacement directly from the machine instruction. GNU assembler emits `63 06 B5 02` in order of increasing address, giving instruction word `0x02B50663`. In the [B-type immediate layout](https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html#1-1-3-immediate-encoding-variants), displacement bit 0 is zero because the offset is encoded in units of two bytes. Write $I[h:l]$ for bits $h$ down through $l$ of the instruction, read as an unsigned integer, and $I[j]$ for one bit. The unsigned 13-bit pattern $u$ is
+
+$$
+\begin{aligned}
+u&=2^{12}I[31]+2^{11}I[7]\\
+ &\quad+2^5 I[30:25]\\
+ &\quad+2 I[11:8].
+\end{aligned}
+$$
+
+Each multiplier moves a group into its position in the displacement. The four groups here have values 0, 0, 1 and 6. Thus $u=32+12=44$. If the top bit is set, the signed value is $u-8192$ because the pattern has thirteen bits. Otherwise $d=u$. The representable offsets range from $-4096$ to $4094$ in steps of two. This base ISA also requires an actually taken target to be four-byte aligned. The target 144 satisfies both conditions.
+
+The first test sees $8192\ne8198$ and selects 104. To make a later test select 144, the body must bring $p$ to exactly 8198. A comparison for equality by itself imposes no such guarantee.
+
+## Choosing the pointer increment from the lead byte
+
+At a scalar boundary in valid UTF-8, the first byte specifies the number of bytes consumed by that scalar. A one-byte scalar starts in `00` through `7F`. A two-byte encoding starts in `C2` through `DF`. The three-byte and four-byte ranges are `E0` through `EF` and `F0` through `F4` respectively. Bytes `80` through `BF` are continuations and cannot begin a scalar.
+
+<Figure
+  src="/images/os/branches/widths.webp"
+  alt="Four valid UTF-8 encodings are 41, C2 A2, EB B4 84 and F0 9F 99 82. The first byte of each is shaded."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 19.3</strong> The lead byte determines whether the next boundary is one, two, three or four bytes away. The example rows contain one scalar each.</>}
+/>
+
+Let $b$ be the unsigned lead byte and $w(b)$ the width of its encoding in bytes. Use $[C]$ for an indicator equal to one when condition $C$ holds and zero otherwise. For a **known valid start** we can calculate the width by adding one for each threshold reached.
+
+$$
+\begin{aligned}
+w(b)&=1+[b\ge128]\\
+    &\quad+[b\ge224]+[b\ge240].
+\end{aligned}
+$$
+
+The initial one counts the lead itself. Reaching 128 means the scalar needs at least one more byte. Reaching 224 requires a third and reaching 240 requires a fourth. The first threshold can be 128 even though the smallest valid two-byte lead is 194. The input contract has excluded the intervening invalid starts. For `EB`, the unsigned value $14\cdot16+11=235$ gives $1+1+1+0=3$.
+
+Here is the whole counting fragment. Its first instruction is at 84, with the caller already supplying `x10` and `x11`. Register `x0` always reads as zero, so the first four additions set the count to zero and install the three thresholds in `x14` through `x16`. Execution stops for our purposes on reaching `done`. A surrounding program supplies the code that follows.
+
+```text
+    addi x12, x0, 0
+    addi x14, x0, 128
+    addi x15, x0, 224
+    addi x16, x0, 240
+test:
+    beq  x10, x11, done
+body:
+    lbu  x13, 0(x10)
+    addi x10, x10, 1
+    bltu x13, x14, count
+    addi x10, x10, 1
+    bltu x13, x15, count
+    addi x10, x10, 1
+    bltu x13, x16, count
+    addi x10, x10, 1
+count:
+    addi x12, x12, 1
+    jal  x0, test
+done:
+```
+
+The [unsigned byte load](https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html#ldst) at 104 places a number from 0 through 255 in `x13`. Register `x10` then advances by one. The first `bltu` at 112 branches to `count` if the loaded byte is less than 128 under unsigned comparison. If it is at least 128, execution reaches the second increment at 116. The subsequent tests at 120 and 128 work the same way. Once a comparison succeeds, all higher thresholds would also be missed, so the program can skip their tests.
+
+For `41` the value 65 is below 128. The branch at 112 jumps forward by $136-112=24$ bytes. The body advances `x10` once and the count once. For `F0` the value is exactly 240. It fails all three strict less-than tests, including $240<240$, and reaches the fourth increment at 132. Replacing that last comparison with a less-than-or-equal test would move only three bytes and leave the pointer on a continuation.
+
+The instruction at 140 is an [unconditional jump](https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html#1-1-5-1-unconditional-jumps). Its offset is $100-140=-40$ bytes. The operation `jal` also computes the following address 144 as a link value. The destination `x0` discards that value, so no return address is retained. The jump returns control to the comparison with the updated data pointer.
+
+## Two body executions require three end tests
+
+The instruction at 100 is the **loop header**, the point where control first enters the loop and to which the jump returns. One visit to that instruction is distinct from one execution of the body. In this program a visit either admits precisely one more scalar or finishes the scan.
+
+**First visit.** The register values are $p=8192$, $e=8198$ and $c=0$. The branch falls through. The load obtains `EB` at 8192. The first increment moves to 8193. Because 235 is at least 128, the second increment moves to 8194. Because 235 is also at least 224, the third moves to 8195. Now $235<240$ holds, so the branch at 128 selects 136 and skips the fourth increment. The count becomes one. The jump at 140 restores the PC to 100.
+
+During the calculation the pointer temporarily held 8193 and 8194. Those are continuation addresses. The code never used either as a load address. It retained the original 235 in `x13` for all three comparisons.
+
+**Second visit.** The updated pointer is 8195. It still differs from 8198, so the next instruction is again the load at 104. The byte at 8195 is also `EB`. The pointer goes through 8196 and 8197 to 8198. The count becomes two and the jump goes back to 100. The program did not need to inspect the different middle bytes `B4` and `B9` to count the two encodings.
+
+**Third visit.** Both address registers contain 8198. The processor takes the branch to 144. The count stays two. No byte at 8198 has been read.
+
+<Figure
+  src="/images/os/branches/visits.webp"
+  alt="Three visits to PC 100 have x10, x12 and next PC equal to 8192, 0, 104 then 8195, 1, 104 then 8198, 2, 144."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 19.4</strong> The first two rows admit a load. The shaded row completes the scan using only a register comparison. The end address is never a document load address.</>}
+/>
+
+For this input the sequence of instruction addresses from one successful admission through the jump is
+
+```text
+100 104 108 112 116
+120 124 128 136 140
+```
+
+That sequence occurs twice. Adding the four setup instructions and the last comparison gives $4+2\cdot10+1=25$ executed instructions. Only two are document loads. The number three refers specifically to evaluations of the end condition. There are also six width comparisons and two unconditional jumps.
+
+## Proving the count, the read bounds and termination
+
+To reason about an arbitrary valid input, let $N$ be its true number of scalars, unknown to the program. Number them from zero. Write $w_j$ for the encoded length of scalar $j$ in bytes and $q_i$ for the byte offset immediately after the first $i$ scalars. The offsets are the prefix sums from [Lesson 14](/os/utf-8-file-offsets-and-memory-addresses/).
+
+$$
+\begin{aligned}
+q_0&=0,\\
+q_i&=\sum_{j=0}^{i-1}w_j,\\
+q_N&=B.
+\end{aligned}
+$$
+
+All widths are positive. The offsets increase strictly until they reach $B$. A **loop invariant** is a statement that holds each time control reaches a selected point. At address 100 we claim that for some integer $i$,
+
+$$
+\begin{aligned}
+0&\le i\le N,\\
+p&=a+q_i,\\
+c&=i.
+\end{aligned}
+$$
+
+This claim is deliberately tied to the header. It would be false just after the first increment, when the data pointer holds 8193. We need it at the comparison because that comparison decides whether the load at 104 is allowed.
+
+**Initialization.** On entry the caller has supplied $p=a$. The first instruction has set $c=0$. Taking $i=0$ satisfies the claim, including when $B=0$.
+
+**Preservation and read safety.** Suppose the claim holds and $p\ne e$. Since $q_N=B$ and every earlier offset is smaller, we have $i<N$ and $p<e$. The load is within the document and starts on a scalar boundary. The width calculation therefore yields exactly $w_i$. The pointer advances to $a+q_i+w_i=a+q_{i+1}$ and the count becomes $i+1$. No intermediate pointer exceeds the new boundary. The count fits in a register because each scalar uses at least one byte, so $N\le B$ and the caller's range fits. The jump reestablishes the claim at 100.
+
+**Result at exit.** If $p=e$, then $q_i=B$. Strict increase makes $i=N$ the only possibility. The invariant gives $c=N$. This proves the result whenever the loop exits. We still need to show it cannot continue forever.
+
+**Termination.** Define $V=e-p$, the remaining byte count at the header. It is a nonnegative integer. After an admitted iteration the new count $V'$ satisfies
+
+$$
+0\le V'=V-w_i\le V-1.
+$$
+
+The lower bound uses the fact that the entire current encoding fits. The upper bound uses its minimum width of one. A nonnegative integer cannot decrease by at least one indefinitely. Each body finishes after finitely many instructions, so the header eventually sees $V=0$. For the six-byte example the values are 6, 3 and 0.
+
+The count begins at zero and rises by one per admitted iteration. Since it ends at $N$, the body runs exactly $N$ times. There is an initial header visit and one more after every jump. Thus the number of end comparisons is $N+1$, including the final successful equality test. The proof uses the particular structure of this loop. It does not say that every way of counting text must perform the same instructions.
+
+## Empty input and a zero byte require different decisions
+
+The guard at address 100 tests an address relation before the first data load. For a zero-length document beginning at 8192, the caller sets both address registers to 8192. The four setup instructions run, the branch succeeds and the result is zero. There is exactly one end comparison, no iteration and no document access. The same reasoning applies if the empty range starts at the first address of an unmapped page. Register equality needs no memory transaction at that address.
+
+Now provide a one-byte range containing `00` at 8192. The end is 8193. The first test fails, the load produces zero and the comparison $0<128$ selects the one-byte path. The count becomes one. The second test sees 8193 and exits. The value zero encodes the scalar `U+0000`. It has a very different meaning from an input length of zero.
+
+There is another common convention in which a zero byte terminates a string. Under that convention the delimiter itself is excluded from the text. The two conventions can assign different lengths to identical storage.
+
+<Figure
+  src="/images/os/branches/zero.webp"
+  alt="Two copies of 41 00 42 43. The upper range includes all four bytes. The lower range includes only 41 before the zero delimiter."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 19.5</strong> A four-byte document contains four one-byte scalars. A zero-terminated string starting at the same position has one byte of content. A scan for the delimiter must also inspect the zero.</>}
+/>
+
+For the length-delimited document, `41 00 42 43` produces four iterations and five end comparisons. For a scan that stops at the first zero, the program reads `41` and `00`, counts only `41` and never reaches `42`. A zero-terminated interface needs a guarantee that the delimiter is accessible or a separate bound to prevent an unbounded search. The editor already has the length and must preserve embedded zeros.
+
+Changing the comparison operator can also cause an extra read. Suppose execution exits only when $p>e$. At $p=e$ this condition is false. The next instruction attempts to load a byte outside the range, even for an empty input. If an adjacent allocation happens to be readable, the error need not cause a fault. A correct range check must follow the document's bounds regardless of what the surrounding memory permits.
+
+## When an equality test misses the end
+
+The earlier proof relied on an entire scalar fitting whenever $p<e$. Remove the validation guarantee and the program can advance from a position below the end to one above it without ever testing the pointer while it equals the end.
+
+Put the two bytes `EB B4` at addresses 12286 and 12287. Let $e=12288$ and make the following page inaccessible. This is a truncated three-byte encoding. The intended last byte `84` is missing. Initially the remaining length is $12288-12286=2$ bytes.
+
+<Figure
+  src="/images/os/branches/short.webp"
+  alt="The two available bytes EB B4 occupy addresses 12286 and 12287. An X marks the excluded position 12288."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 19.6</strong> The shaded cell marks the start of inaccessible memory. The lead calls for three bytes. The unchecked pointer advances to 12289, one byte beyond the marked end.</>}
+/>
+
+The first load at PC 104 succeeds and returns 235. The threshold comparisons select width three. The successive pointer values are 12287, 12288 and 12289. The program reaches 12288 **inside** the body, where no end comparison runs. It increments the count to one, jumps back and compares $12289$ with $12288$. The values differ. The next load at PC 104 attempts to read 12289 and faults in this mapping.
+
+The failed proof step is $V'\ge0$. In mathematical integers the new remainder would be $2-3=-1$. Computing it by unsigned 32-bit subtraction instead would give $2^{32}-1=4{,}294{,}967{,}295$. An implementation must establish $p\le e$ before treating $e-p$ as a remaining length.
+
+Replacing the equality test with an unsigned greater-than-or-equal exit at the header would prevent this particular second load. It would still report one complete scalar even though there was none. A safe decoder must decide whether the current scalar can be completed **before** accepting it. A suitable decision order for a bounded input is as follows.
+
+1. Establish an ordered, readable range. If $p=e$, return the completed count. Otherwise require $p<e$ before reading the first byte.
+2. Reject a byte that cannot begin an encoding. For a legal lead, determine $w$ in bytes. Require $w\le e-p$ before examining its remaining bytes. This avoids computing a possibly overflowing $p+w$ just to test the bound.
+3. Check the continuation bytes and the [special second-byte restrictions](https://www.rfc-editor.org/rfc/rfc3629.html#section-4). Advance the pointer and increment the completed count only after all checks succeed.
+
+For `EB B4` the second step rejects $3>2$ and leaves the count at zero. If these bytes are the end of one chunk of a continuing stream, a decoder can instead retain the incomplete encoding and request more input. It still cannot count a completed scalar yet.
+
+A width check alone also fails for `ED A0 80`. The three bytes fit, and both following bytes have the continuation prefix `10`. The payloads are 13, 32 and 0. Evaluating $(13\cdot64+32)\cdot64$ gives 55,296, or `U+D800`, the first surrogate code point. UTF-8 excludes it. After `ED` the second byte may range only from `80` through `9F`. The unchecked counter would return one. The validating decoder rejects the sequence at its second byte. We will keep the validated-input contract for the performance comparison below.
+
+## Moving the backward branch to the bottom of the loop
+
+The first program uses an unconditional jump to reach the header, then compares two registers to decide whether to resume the body. We can keep the initial guard for empty input and let a single conditional branch at the bottom decide whether another iteration is needed. This transformation is often called **loop rotation**.
+
+Keep the listing through the count increment at 136. Replace only the instruction at 140 with
+
+```text
+    bne  x10, x11, body
+```
+
+The entry guard at 100 is unchanged. At 140, `bne` jumps when its operands differ. If another scalar remains, the displacement to `body` is $104-140=-36$ bytes. At equality the processor falls through to $140+4=144$. The same two successor addresses as before are now selected by a different comparison at a different instruction.
+
+<Figure
+  src="/images/os/branches/rotation.webp"
+  alt="Between the first and second scalar the original PC sequence is 136, 140, 100, 104. After rotation the sequence is 136, 140, 104."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 19.7</strong> The upper path jumps to the header and then falls through. The lower path branches directly to the next load. Both paths increment the count at 136.</>}
+/>
+
+For the backward branch GNU assembler produces `E3 1E B5 FC`, or `0xFCB51EE3`. The immediate groups in the order used earlier are 1, 1, 62 and 14. Reconstructing the offset gives
+
+$$
+\begin{aligned}
+u&=4096+2048+62\cdot32\\
+ &\quad+14\cdot2\\
+ &=8156,\\
+d&=8156-8192=-36.
+\end{aligned}
+$$
+
+The target is $140-36=104$. Accidentally branching to 100 would repeat the end comparison on every continuing iteration. Accidentally branching to 108 would omit the next lead load. For a mixed document beginning with `41` followed by `EB B4 84`, the stale `41` would then cause each of the remaining bytes to advance the pointer by only one. The loop would finish with a count of four instead of two.
+
+**Equivalence under the input contract.** The original comparison at 100 changes neither the pointer nor the count. After the increment at 136, both versions have the same pointer and count. The branch at 140 compares the updated pointer in `x10` with the unchanged end address in `x11`, just as the original header would. It selects 104 precisely when the old jump followed by the header would select 104, and it selects 144 in the other case. Induction over completed scalars therefore gives identical data loads and results. This argument assumes that the caller cares about the count and document access sequence, with no requirement to reproduce every intermediate PC.
+
+For $N$ scalars the rotated version still compares the pointer against the end $N+1$ times. One comparison occurs at entry and $N$ at the bottom. The original executes $N$ unconditional jumps and $N+1$ end comparisons. The rotated form executes just the $N+1$ end comparisons, each of which also selects the next instruction. On *bombi* the processor executes 23 instructions instead of 25. Empty input still takes five. Both fragments occupy fifteen four-byte instructions, or 60 bytes, because the replacement occupies the same space as the original jump.
+
+## Scanning every byte with a signed comparison
+
+A second algorithm avoids choosing an advance of one through four bytes. In valid UTF-8 each scalar has one lead byte and every other byte is a continuation. Let $K$ count the continuation bytes. Every byte is in exactly one of the two groups, so $B=N+K$ and the desired result is $N=B-K$.
+
+This gives a loop with one fixed step per byte. Initialize the result to $B$ and subtract one for each continuation. To recognize a continuation cheaply on RV32I, use a signed byte load. The [`lb` instruction](https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html#ldst) fills the high register bits with copies of the loaded sign bit. A byte of unsigned value $b$ therefore represents signed value $z$ given by
+
+$$
+z=
+\begin{cases}
+b & b<128,\\
+b-256 & b\ge128.
+\end{cases}
+$$
+
+<Figure
+  src="/images/os/branches/signed.webp"
+  alt="Bytes 7F, 80, BF and C0 have signed values 127, minus 128, minus 65 and minus 64. The middle two columns are shaded."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 19.8</strong> The shaded endpoints delimit the entire continuation range. A strict signed comparison against minus 64 includes BF and excludes C0. C0 is shown as a boundary value and is illegal as a UTF-8 lead.</>}
+/>
+
+The unsigned interval `80` through `BF` is 128 through 191. Subtracting 256 gives the interval $-128$ through $-65$. No signed byte is smaller than $-128$, so the single test $z<-64$ selects exactly the continuation bytes. The [signed comparison instruction `slti`](https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html#1-1-4-1-integer-register-immediate-instructions) produces the integer one for a true comparison and zero for a false one.
+
+```text
+    sub  x12, x11, x10
+    beq  x10, x11, done
+scan:
+    lb   x13, 0(x10)
+    slti x13, x13, -64
+    sub  x12, x12, x13
+    addi x10, x10, 1
+    bne  x10, x11, scan
+done:
+```
+
+Here `sub x12, x11, x10` computes the initial byte length from the exclusive end and start addresses. The guard handles the empty range. Each pass loads one byte into `x13`, replaces it with the comparison result, subtracts that result from `x12`, advances `x10` and branches back if the end has not been reached. The body has no branch that depends on the byte's value.
+
+After $j$ bytes, let $K_j$ count the continuations among those $j$ bytes. The pointer is $a+j$ and the running result is $B-K_j$. The claim holds at zero. Each body adds one to the byte position and subtracts exactly the increase in $K_j$. At $j=B$ the running result is $B-K=N$. The temporary result can be much larger than the number of scalars processed so far.
+
+For *bombi* the signed input sequence is $-21,-76,-124,-21,-71,-124$. The comparison produces 0, 1, 1, 0, 1, 1. Starting from six, the running results are 6, 5, 4, 4, 3 and 2. Replacing `lb` by `lbu` would give only nonnegative inputs to the signed comparison. It would subtract nothing and report six.
+
+## Comparing the three implementations on equal terms
+
+Count executed RV32I instructions from the first setup operation through the transfer to `done`. Exclude caller preparation, validation, any work after `done` and instruction fetch traffic. All three fragments receive the same two input addresses, return the count in `x12` and finish with `x10` at the end. Their temporary registers may differ.
+
+Let $n_w$ be the number of scalars with width $w$ bytes for $w=1,2,3,4$. We obtain the scalar count by adding the four populations and the byte count by weighting each population by its width.
+
+$$
+\begin{aligned}
+N&=n_1+n_2+n_3+n_4,\\
+B&=n_1+2n_2+3n_3+4n_4.
+\end{aligned}
+$$
+
+In the original loop a one-byte scalar uses six instructions. They are the end test, the load, one pointer increment, one width comparison, the count increment and the jump. A second byte adds an increment and a comparison. A third adds another pair. A fourth adds only an increment because the fourth width is the last possible case. The resulting per-scalar costs are 6, 8, 10 and 11.
+
+Write $I_t$ for the original top-tested instruction count, $I_r$ for the rotated count and $I_b$ for the signed byte scan. The original has four setup instructions and one final test. Rotation removes one executed instruction per scalar. The byte scan uses two initial instructions and five per byte. Combining these terms gives
+
+$$
+\begin{aligned}
+I_t&=5+6n_1+8n_2\\
+   &\quad+10n_3+11n_4\\
+   &=5+4N+2B-n_4,\\
+I_r&=I_t-N\\
+   &=5+3N+2B-n_4,\\
+I_b&=2+5B.
+\end{aligned}
+$$
+
+The subtraction of $n_4$ corrects the overcount of one nonexistent comparison for each four-byte scalar. For *bombi*, $N=2$, $B=6$ and $n_4=0$. The three totals are 25, 23 and 32. The lead-based loops each read two bytes. The signed scan reads all six. For four ASCII characters, $B=N=4$. The totals become 29, 25 and 22. The signed scan now executes the fewest instructions and all three read four bytes.
+
+The exact crossover follows by subtraction. Recall that $K=B-N$ is the continuation count.
+
+$$
+\begin{aligned}
+I_r-I_b&=3+3N-3B-n_4\\
+       &=3-3K-n_4.
+\end{aligned}
+$$
+
+With no continuation bytes, the signed scan saves three instructions. With a single two-byte scalar and any number of ASCII characters, $K=1$ and $n_4=0$, so the two counts tie. With at least two continuations the rotated loop executes fewer instructions. The signed loop occupies just seven instructions, or 28 bytes of code, compared with 60 for the rotated one. A smaller static program can still execute more instructions on a particular document.
+
+These formulas predict instruction counts for the exact listings. A processor may spend different amounts of time on data accesses and branches. The shorter instruction trace alone cannot establish a speedup. If the editor has to validate the text on every use, that work also belongs in a comparison of complete operations.
+
+**Execution check.** I assembled the three fragments with GNU assembler 2.42 for RV32I and ran them in Unicorn 2.1.4 in 32-bit RISC-V mode. I recorded the instruction addresses and the addresses of explicit byte reads. Using one representative scalar of each width from Figure 19.3, I checked every sequence of zero through five scalars. There are $1+4+16+64+256+1024=1365$ such sequences. For every case all three counts, the predicted load addresses and the instruction totals agreed with the traces. These cases exercise every short combination of widths, leaving the general argument to the invariants.
+
+I also placed an empty range at an unmapped address. Each fragment completed without a data read. With the two-byte truncated input at 12286, the original loop stopped on an unmapped read at 12289, with PC 104 and a premature count of one. The error occurred because the program had advanced past the only value that could make its equality branch exit.
+
+At address 140 the original loop used `jal x0, test` to repeat work without keeping a return address. Counting would often be a separate function in an editor. Different callers would then need execution to resume at different locations after `done`. The next lesson follows how a call records that location and how nested calls preserve it.
