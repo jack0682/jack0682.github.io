@@ -1,0 +1,388 @@
+---
+title: "Function Calls, Return Addresses and Stack Frames"
+slug: function-calls-return-addresses-and-stack-frames
+lessonNumber: 20
+date: 2026-12-26
+summary: "Follow three nested RISC-V calls through a document name check. Locate each pending return address, prove why the frames can be released in reverse order and trace two failures caused by losing a single value."
+---
+
+A **function call** transfers control to a reusable block of code and records where its caller should continue. The **return address** is the instruction address at which that caller resumes. When a function calls another function, both callers can have unfinished work. We will track three pending returns through an editor's save operation and determine exactly which register or memory word holds each address.
+
+The processor in our example uses one register for return addresses. At the deepest point it contains 312. The program still needs to reach 216 and then 104. We will derive all three numbers from the call sites, find the two older ones in memory and show why restoring the right addresses alone can still leave an incorrect result.
+
+## A name check shared by two callers
+
+A function has an **interface** that tells its caller which inputs to provide, which results to expect and which other state may change. An **activation** is one execution of the function, beginning when it is called and ending when it returns normally. Different activations can execute the same instructions with different arguments and different return addresses.
+
+Consider a small editor with two reasons to check a document name. A preview displays whether the current name is acceptable. A save operation needs the same decision and must also write it to a status field. We will trace just that part of the save operation. No file is written by the code below.
+
+The example editor accepts a name whose length is between one and eight bytes inclusive. This is a policy chosen for the example. The input is a sequence of nonzero bytes followed by a zero byte, called **NUL**. The caller guarantees that the bytes through the first NUL are readable, stable during the call and reachable without address wrap. The input `note` begins at decimal address 8192. Byte pairs in the diagrams are hexadecimal.
+
+<Figure
+  src="/images/os/calls/name.webp"
+  alt="Letters n, o, t and e occupy bytes 6E 6F 74 65. A fifth byte, 00, terminates the name."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 20.1</strong> The bracket spans the four bytes counted by the editor. The length routine must read the shaded fifth byte to discover that the name ends there.</>}
+/>
+
+The three functions divide the work as follows.
+
+- `length` receives the address of the first byte and returns the number of bytes before the first NUL.
+- `check` receives that same address, calls `length` and converts the returned length to 1 for acceptance or 0 for rejection.
+- `save` receives the name address and the address of a writable, four-byte status field. The field must be separate from the name. The function calls `check`, writes the returned decision to the field and returns that decision to its own caller.
+
+In [Lesson 19](/os/conditional-branches-and-loop-termination/) the loop counted Unicode scalar values in an explicitly bounded range. This interface changes both the stopping condition and the counting unit. The two Korean syllables in that lesson occupy six UTF-8 bytes. Appending the three ASCII bytes of `.md` gives nine bytes before the terminator, so this editor rejects the name. Counting the five scalars would incorrectly accept it.
+
+We will use RV32I with little-endian memory and the standard RISC-V integer calling convention for a 32-bit system. The [register convention](https://riscv-non-isa.github.io/riscv-elf-psabi-doc/#_integer_register_convention) assigns short names to registers. The instructions below use those names.
+
+- `ra` is `x1`, the register conventionally used for the return address.
+- `sp` is `x2`, the stack pointer. It identifies the current low-address boundary of the active stack storage.
+- `a0` and `a1` are `x10` and `x11`. They carry the first two integer or pointer arguments here. Each function places its single result in `a0`.
+- `t0` is `x5`, a temporary register. `zero` is `x0`, which always reads as zero and discards writes.
+
+At the start of each independent run set `a0` to 8192, `a1` to 8208 and `sp` to 16384. Put `0xFFFFFFFF` in the status word at 8208. This initial value differs from both possible results, so we can tell whether a store occurred. Reserve writable stack storage below 16384, separate from the input, the status word and the code. All word accesses in the working program are aligned to four bytes. This particular placement leaves $8208-8192=16$ bytes for the name including its terminator, so we test at most 15 nonzero bytes here. The length comparison derived below applies to any unsigned 32-bit length.
+
+## The two addresses produced by a call
+
+The [RV32I jump-and-link instruction](https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html#1-1-5-1-unconditional-jumps), `jal`, computes two addresses from the address of the call itself. One becomes the new program counter. The other is the **link**, the address immediately following the call. To model a successful `jal ra, target`, let $P$ be the current instruction address, $d$ its signed target displacement in bytes, and $P'$ and $R'$ the resulting program counter and `ra`. All addresses here fit without wrap.
+
+$$
+\begin{aligned}
+P'&=P+d,\\
+R'&=P+4.
+\end{aligned}
+$$
+
+The displacement comes from the instruction encoding. The four comes from the length of this instruction, as in [Lesson 18](/os/the-program-counter-and-sequential-execution/). The callee's entry address determines the displacement. The link depends only on the call site and the instruction's length.
+
+These are two independent entry points in our test program. The [GNU assembler directive `.org`](https://sourceware.org/binutils/docs/as/Org.html) advances the location within the current section. We link that section at address zero so its offsets equal the decimal code addresses used in the trace. We start one run at 100 and another at 120. The emulator stops as soon as the PC reaches 104 or 124 respectively, before executing any padding. In an editor, those locations would contain the instructions that use the result.
+
+```text
+    .org 100
+    jal  ra, save
+    .org 120
+    jal  ra, check
+```
+
+The call at 100 enters `save` at 200. Its displacement is $200-100=100$ bytes and its link is $100+4=104$. The preview entry at 120 calls `check` directly at 300. Its displacement is $300-120=180$ bytes and its link is 124.
+
+The save path also calls `check`, this time from 212. It needs a displacement of only $300-212=88$ bytes. The link is $212+4=216$. The two executions of `check` therefore start with the same PC but different values of `ra`.
+
+<Figure
+  src="/images/os/calls/sites.webp"
+  alt="A call at 212 and a call at 120 both enter address 300. Their return addresses are 216 and 124 respectively."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 20.2</strong> The shaded values belong to the individual activations. A fixed jump at the end of check could select only one of these callers.</>}
+/>
+
+We can check the call at 212 against the machine code. Its bytes are `EF 00 80 05`, giving the instruction word `0x058000EF`. Bits 11 through 7 select register number 1 for the link. In the [J-type immediate layout](https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html#1-1-3-immediate-encoding-variants), bits 30 through 21 supply displacement bits 10 through 1. In this word that field is 44 and all higher displacement bits are zero. The implicit low bit is zero, giving $44\cdot2=88$ bytes. The processor obtains 216 by adding four to the PC independently of that field.
+
+A normal return here uses `jalr zero, 0(ra)`. The [register-indirect jump](https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html#1-1-5-1-unconditional-jumps) takes its target from a register plus a signed byte displacement and clears the lowest bit. Let $R$ be the incoming value of `ra` and $b$ the displacement. For a representable nonnegative sum the target can be expressed as
+
+$$
+P'=2\left\lfloor\frac{R+b}{2}\right\rfloor.
+$$
+
+Rounding down after division by two removes any odd remainder. Multiplication by two restores the higher bits to their original positions. With $R=216$ and $b=0$, the target is $2\cdot108=216$. The instruction's own link is discarded by `zero`, so it does not replace `ra`. The processor neither reads a stack slot nor adjusts `sp` as part of this instruction.
+
+Two limits matter. Clearing one bit only guarantees an even address. A target of 218 would still violate the four-byte instruction alignment of base RV32I. Also, the link increment of four applies to the actual instructions in our listing. A two-byte [RV32C compressed call](https://docs.riscv.org/reference/isa/v20260120/unpriv/c-st-ext.html#27-1-4-control-transfer-instructions) writes the address two bytes beyond the call. The rule that survives both cases is to resume immediately after the call instruction.
+
+## Saving the state that a nested call will overwrite
+
+On entry to `save`, register `ra` contains 104. The call at 212 must replace it with 216. Since the program will later need 104, it must preserve that value before executing the next `jal`. There is a second value with the same lifetime. The address 8208 in `a1` will be needed after `check` returns.
+
+The [integer calling convention](https://riscv-non-isa.github.io/riscv-elf-psabi-doc/#integer-cc) is part of the application binary interface, or ABI. It lets separately compiled procedures agree on register use and stack layout requirements. A caller cannot depend on the original contents of `ra`, `a0`, `a1` or `t0` surviving an ordinary call. Values in the saved-register group `s0` through `s11` must be preserved by a callee that uses them. A function can choose how to meet these obligations.
+
+Here `save` wants the *new* value of `a0`, the decision. It needs the *old* values of `ra` and `a1`. This is the liveness distinction from [Lesson 17](/os/registers-and-intermediate-results/). A **stack frame** is the region of stack storage a particular activation reserves for values it needs while it runs. The first three instructions below reserve that region and store the two live values.
+
+```text
+    .org 200
+save:
+    addi sp, sp, -16
+    sw   ra, 12(sp)
+    sw   a1, 8(sp)
+    jal  ra, check
+    lw   a1, 8(sp)
+    sw   a0, 0(a1)
+    lw   ra, 12(sp)
+    addi sp, sp, 16
+    jalr zero, 0(ra)
+```
+
+The standard stack grows toward lower addresses and `sp` must remain aligned to 128 bits, or 16 bytes. A 32-bit word occupies four bytes. Our two saved words need eight bytes, but subtracting eight from 16384 would give 16376, which is not divisible by 16. For a frame holding $m$ words with no other space requirements, let $A$ denote the alignment in bytes. The smallest multiple of $A$ that covers $4m$ bytes is
+
+$$
+F=A\left\lceil\frac{4m}{A}\right\rceil.
+$$
+
+The ceiling rounds the number of alignment units upward. With $m=2$ and $A=16$, we obtain $F=16\lceil8/16\rceil=16$ bytes. This is a size calculation for our layout. Other functions may need stack arguments, local arrays or additional saved registers.
+
+At 200 the subtraction gives $16384-16=16368$. The new frame is the half-open range $[16368,16384)$, including its first byte and excluding its upper endpoint. The [word stores](https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html#ldst) at 204 and 208 use offsets from this **new** value of `sp`. Write $M[a]$ for the unsigned four-byte word starting at byte address $a$.
+
+$$
+\begin{aligned}
+M[16368+12]&=104,\\
+M[16368+8]&=8208.
+\end{aligned}
+$$
+
+<Figure
+  src="/images/os/calls/frame.webp"
+  alt="A sixteen-byte frame has word offsets 0, 4, 8 and 12. The last two words contain 8208 and 104 respectively."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 20.3</strong> The shaded words preserve the status pointer and the incoming link. The unmarked words are unused in this layout. Reserving the frame does not initialize them.</>}
+/>
+
+The first store starts at 16380 and ends at 16383. In increasing address order the bytes are `68 00 00 00` because decimal 104 is hexadecimal `68`. The second store begins at 16376. Its value is $8208=32\cdot256+16$, so its bytes are `10 20 00 00`. Both stores fit entirely within the frame.
+
+The ABI constrains alignment and which values survive a call. Our code chooses offsets 8 and 12. There is no hardware rule that designates the word at `12(sp)` as a return address. In particular, failing to execute the store at 204 would leave whatever bits happened to occupy that location.
+
+## Three pending returns in two frames and one register
+
+The jump at 212 changes `pc` to 300 and `ra` to 216. The earlier link 104 is now in memory. The job of `check` is to call `length` and then compare its result with the editor's limits. That comparison must occur after the length is known.
+
+```text
+    .org 300
+check:
+    addi sp, sp, -16
+    sw   ra, 12(sp)
+    jal  ra, length
+    addi a0, a0, -1
+    sltiu a0, a0, 8
+    lw   ra, 12(sp)
+    addi sp, sp, 16
+    jalr zero, 0(ra)
+```
+
+On the save path, the entry value of `sp` is 16368. At 300 the function reserves another sixteen bytes, giving 16352. At 304 it stores 216 at $16352+12=16364$. This function keeps only one word in its frame. It still needs a multiple of sixteen bytes to maintain alignment, and it needs no additional space for the result because `length` will return it in `a0`.
+
+At 308 the displacement to `length` is $400-308=92$ bytes. The call writes $308+4=312$ to `ra`. The previous two links are still available at their respective addresses. The program has three unfinished calls even though it has allocated only two frames.
+
+<Figure
+  src="/images/os/calls/links.webp"
+  alt="Memory word 16380 contains 104, memory word 16364 contains 216, and register ra contains 312."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 20.4</strong> At entry to length, the next return uses the shaded register. The two older links are in separate frames. The numbers inside brackets are storage addresses, while the numbers on the right are code addresses.</>}
+/>
+
+The frames are disjoint. The frame for `check` covers $[16352,16368)$ and the frame for `save` covers $[16368,16384)$. The shared endpoint belongs only to the latter. If `check` used `16(sp)` for its saved word, the store would begin at 16368 inside its caller's allocation. That word happens to be unused in this version of `save`. A later version could keep a live value there. The absence of an immediate wrong result would not justify the layout.
+
+Compare the other entry path. When the preview calls `check` directly from 120, `check` enters with `sp` equal to 16384 and `ra` equal to 124. Its saved word now goes to $16384-16+12=16380$. The call at 308 still puts 312 in `ra`. At the entrance to `length` both runs therefore have `pc` equal to 400 and `ra` equal to 312. Their next return is identical. The subsequent return differs, and we can identify it only by consulting the state saved by the corresponding activation.
+
+## A leaf function can keep its link in a register
+
+A **leaf function** makes no further function calls. The length routine uses a loop, but the loop never needs a new return address. Its backward jump can therefore preserve the incoming link 312 for the entire scan.
+
+```text
+    .org 400
+length:
+    addi a1, a0, 0
+loop:
+    lbu  t0, 0(a1)
+    beq  t0, zero, end
+    addi a1, a1, 1
+    jal  zero, loop
+end:
+    sub  a0, a1, a0
+    jalr zero, 0(ra)
+```
+
+At 400 the instruction `addi a1, a0, 0` copies the input pointer. Register `a0` retains the starting address and `a1` becomes the cursor. The instruction at 404 loads one unsigned byte into `t0`. At 408 a zero value selects `end` at 420. A nonzero value selects 412, which advances the cursor by one byte. The jump at 416 returns to 404 and directs its link to `zero`. Its target displacement is $404-416=-12$ bytes. No instruction in the loop changes `ra`.
+
+To prove what the subtraction at 420 computes, let $b$ be the original pointer and $n$ the number of nonzero bytes before the terminator. On the visit to 404 after $j$ increments, with $0\le j\le n$, the register values satisfy
+
+$$
+\begin{aligned}
+\mathrm{a0}&=b,\\
+\mathrm{a1}&=b+j,\\
+\mathrm{ra}&=312.
+\end{aligned}
+$$
+
+The copy at 400 establishes the relation for $j=0$. If $j<n$, the byte is nonzero. Exactly one cursor increment executes and the jump leaves the other two values unchanged. This proves the relation for $j+1$. At $j=n$ the byte is zero, so control reaches 420 before another increment. Subtracting the original pointer gives $(b+n)-b=n$ bytes. The subtraction writes `a0`, reusing a register whose previous value has just had its last use.
+
+<Figure
+  src="/images/os/calls/length.webp"
+  alt="Addresses 8192 through 8196 contain 6E 6F 74 65 00. Subtracting 8192 from 8196 gives four."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 20.5</strong> The cursor stops on the terminator. For this name the routine reads five bytes and returns a length of four. At return, a1 still contains 8196.</>}
+/>
+
+For an empty name the first load already gives zero. The cursor stays at 8192 and the routine returns zero. If the input bytes are `61 62 00 63 00`, the first zero stops the loop at 8194 and the answer is two. If a caller cannot guarantee an accessible terminator, the termination proof has lost its premise. Such an interface needs a bound, as in [Lesson 19](/os/conditional-branches-and-loop-termination/). The later eight-byte policy check cannot protect a scan that runs before that check.
+
+At 424 the instruction `jalr zero, 0(ra)` reads 312 from `ra`. It transfers control to 312 with `a0` equal to four for `note`. The stack pointer remains 16352 on the save path. The routine required no frame because all its temporary values fit in registers that it was allowed to change, and its link never had to survive another call. A leaf that needs a local array or changes a callee-saved register may still need a frame.
+
+## Returning a decision and releasing the frames
+
+The code at 312 is the first instruction in `check` that could use the length. Before the call, `a0` held an address. Now it holds a byte count. The next two instructions convert that count to a decision using one unsigned comparison.
+
+Let $Q=2^{32}$ be the number of possible 32-bit word values. Write $n$ for the unsigned length and $u$ for the result of subtracting one in a 32-bit register. Let $v$ be the decision, using brackets around a condition to denote one when it holds and zero otherwise.
+
+$$
+\begin{aligned}
+u&=(n-1)\bmod Q,\\
+v&=[u<8].
+\end{aligned}
+$$
+
+At 312, `addi a0, a0, -1` keeps the low 32 bits of the subtraction. At 316, [`sltiu`](https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html#1-1-4-1-integer-register-immediate-instructions) compares the resulting bit pattern with 8 as unsigned values. The two instructions accept exactly lengths 1 through 8.
+
+For $1\le n\le8$, $u$ is between zero and seven. For $9\le n<Q$, $u$ is at least eight. The remaining input is zero. It produces $u=Q-1=4{,}294{,}967{,}295$, which also fails the comparison. This exhausts the possible unsigned lengths. A signed comparison would interpret the all-ones result as $-1$ and incorrectly accept the empty name. For `note` the calculation is $4-1=3$, followed by $3<8$, so `a0` becomes 1.
+
+The rest of the return sequence on the save path uses the two saved links in reverse order.
+
+1. At 320, `check` loads the word at $16352+12=16364$ into `ra`, recovering 216. At 324 it adds 16 to `sp`, restoring 16368. At 328 it returns to 216. Its result remains in `a0`.
+2. At 216, `save` reloads the status pointer from $16368+8=16376$. Register `a1` changes from 8196 to 8208. At 220 the store writes `01 00 00 00` to 8208 through 8211.
+3. At 224, `save` reloads 104 from $16368+12=16380$. At 228 it restores `sp` to 16384. At 232 it returns to 104 with `a0` still equal to 1.
+
+<Figure
+  src="/images/os/calls/unwind.webp"
+  alt="After length returns, pc and sp are 312 and 16352. After check returns they are 216 and 16368. After save returns they are 104 and 16384."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 20.6</strong> Each row names the function that just returned. The first return leaves the stack pointer unchanged. Each of the next two releases exactly one sixteen-byte frame.</>}
+/>
+
+The correct preview path differs at the load at 320. Its `sp` is 16368, so that same instruction loads 124 from 16380. The addition at 324 restores 16384 and the return at 328 selects 124. The preview obtains the same decision in `a0`. Since it never executes the store at 220, the status word at 8208 still contains `0xFFFFFFFF`. Two callers can share a computation and assign different uses to its result.
+
+Adding 16 to `sp` releases storage without clearing the bytes. A debugger might still show 216 at 16364 afterward. The [stack convention](https://riscv-non-isa.github.io/riscv-elf-psabi-doc/#integer-cc) allows later calls to reuse space below the current stack pointer. Loading a saved link before releasing its frame avoids depending on the persistence of that old value.
+
+## Why last-in, first-out storage works
+
+The order of returns follows from the order in which unfinished work depends on other results. The save operation cannot write the status until the check returns. The check cannot decide until the length returns. In the ordinary synchronous calls considered here, each caller waits for its direct callee. The most recent active call must finish before its caller can complete the work following that call.
+
+This nesting gives a **last-in, first-out** allocation discipline. We can prove that the frames do not overlap and that each caller can find its own saved state using only a stack pointer and offsets fixed by its code.
+
+Let $S_0$ be the initial stack pointer and let $F_i$ be the positive size in bytes of the $i$th active allocated frame, numbered from the outside inward. Let $S_i$ be the pointer after allocating that frame. Assume there is enough mapped stack space, no address wrap, and each frame size is a multiple of the required alignment. Then
+
+$$
+\begin{aligned}
+S_i&=S_{i-1}-F_i,\\
+S_d&=S_0-\sum_{i=1}^{d} F_i.
+\end{aligned}
+$$
+
+Here $d$ counts frames that reserve space. Frame $i$ occupies $[S_i,S_{i-1})$. All older active frames lie at or above $S_{i-1}$. Subtracting $F_i$ creates a range strictly below that endpoint and preserves alignment. In our program $d=2$ while three functions are active. The deepest pointer is $16384-16-16=16352$.
+
+**Preservation argument.** Assume each function saves the values it needs across a nested call before they can be overwritten. Assume also that each callee confines its stack writes to its own allocation and returns with its entry stack pointer restored. The innermost function satisfies the latter condition directly. When it returns, the calling function once again has its own $S_i$ in `sp`. Its saved slots are unchanged because the deeper allocations were disjoint from them. It can load the saved values and add $F_i$ to recover $S_{i-1}$. This establishes the same condition one level outward. Repeating the argument proves restoration through the entire chain.
+
+The argument is about activations, so it also applies to ordinary recursive calls. Two invocations of the same function may save an identical numeric link if both entered from the same recursive call site. Separate frames still matter because their arguments and intermediate results can differ. A return address identifies a position in code. It does not uniquely identify an activation.
+
+For a stack with $H$ bytes available for these frames, a necessary space condition is
+
+$$
+\sum_{i=1}^{d}F_i\le H.
+$$
+
+If all frames require exactly 16 bytes and the entire budget is available to them, the maximum count is $\lfloor H/16\rfloor$, where the floor discards an incomplete frame. A 4,096-byte budget would fit 256 such frames. With 24 bytes available, the first frame fits and the second does not, even though the three saved words together occupy only 12 bytes. This is an allocation calculation. It assumes nothing about the size of a real thread's stack or how an operating system handles its growth.
+
+## Two failures that a correct result register can hide
+
+A function can compute the expected value in `a0` and still fail to satisfy its caller. To isolate two different errors, replace a single instruction in each run with `addi zero, zero, 0`. This four-byte instruction changes no integer register and keeps every later instruction at the same address.
+
+**Failure to recover the link.** Replace the load of `ra` at 320. After `length` returns, `ra` still contains 312. The check computes the correct decision 1, but the replacement instruction leaves 312 in place. At 324 the frame is released normally. The return at 328 now goes to 312 instead of 216.
+
+On the second visit to 312, the input to the comparison is the previous decision 1. Subtracting one gives zero, and the unsigned comparison produces 1 again. Another release at 324 takes `sp` from 16368 to 16384. The return still selects 312. The program is repeating part of `check` without corresponding calls. After two visits the numerical stack pointer even matches its original value, yet `save` never executes its status store. The wrong PC and the missing write expose the failure.
+
+**Failure to recover the output pointer.** Restore the correct link load and instead replace the load at 216. The two older links now work. Register `a1` still contains the address of the NUL byte, 8196. The store at 220 therefore writes its result to 8196 through 8199. For this experiment the four bytes are writable, initially zero and aligned. The intended word at 8208 is untouched.
+
+<Figure
+  src="/images/os/calls/wrong.webp"
+  alt="The word beginning at 8196 initially contains 00 00 00 00. The incorrect store changes it to 01 00 00 00."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 20.7</strong> The highlighted byte used to terminate the name. The store began at 8196, twelve bytes before the intended status word at 8208.</>}
+/>
+
+The name now has five nonzero bytes before the next zero at 8197. A subsequent call to `length` on that buffer returns five. Meanwhile `save` has returned to the correct address 104, with the expected `sp` and the correct-looking result 1 in `a0`. A test that checked only those three values would miss the defect.
+
+A useful postcondition for this example therefore includes the return PC, restored stack pointer, decision register, status word and preservation of the input bytes. The required observations follow from the interface. They do not include the final contents of temporary registers or the unused bytes of released frames.
+
+## When a tail call can reuse a return address
+
+An ordinary nested call creates work for the caller to resume. A **tail call** occurs when the caller can give its caller the callee's result directly, with no remaining computation of its own. Under compatible calling conventions the caller can restore its incoming state and jump to the callee with its own return address still in `ra`.
+
+To see what this saves, change the preview call at 120 to `jal ra, preview`. The new function begins at 500 and simply returns the result of `check` on the same argument. The call at 120 has already put 124 in `ra`. Consider first a conventional wrapper that calls `check` and then returns.
+
+```text
+    .org 500
+preview:
+    addi sp, sp, -16
+    sw   ra, 12(sp)
+    jal  ra, check
+    lw   ra, 12(sp)
+    addi sp, sp, 16
+    jalr zero, 0(ra)
+```
+
+This wrapper reserves 16 bytes and saves 124. The call at 508 installs 512 as the next return address. The check returns to 512. The wrapper then loads 124, restores `sp` and jumps to 124. Nothing in the wrapper examines or modifies the decision. All of its work after the call exists to restore the state required for its own return.
+
+For this particular interface the wrapper can instead be a single instruction.
+
+```text
+    .org 500
+preview:
+    jal  zero, check
+```
+
+The displacement from 500 to 300 is $300-500=-200$ bytes. The processor computes 504 as the link of this jump and discards it through `zero`. Register `ra` retains 124. The callee now receives the same `a0`, `sp` and `ra` that it would have received from a direct call at 120. Its ordinary return selects 124 without executing any further wrapper instructions.
+
+<Figure
+  src="/images/os/calls/tail.webp"
+  alt="Selected control locations are 120, 500, 300 and 124 through the tail wrapper, compared with 120, 300 and 124 for a direct call."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 20.8</strong> The shaded entry adds one jump on the way into check. Both paths resume at 124. The rows omit the instructions inside check and length.</>}
+/>
+
+This transformation depends on several facts. The argument is already in the correct register. The result convention matches. The wrapper has no live local storage and no saved registers left to restore. The target is within range of the jump. If the wrapper had allocated a frame, it would have to release it and restore any required registers before transferring control.
+
+Neither nested call in the original save path meets the same conditions. If `check` transferred control directly to `length` with the caller's link, the caller would receive the length 4 where it expects the decision 1. If `save` transferred control directly to `check`, the decision would reach its caller but the status field would remain unchanged. The presence of work after the call determines whether the intermediate return can be eliminated.
+
+## Counting instructions, stack space and data transfers
+
+A call sequence has several distinct costs. We can count the instructions executed, the maximum stack space reserved at once and the widths of explicit data accesses. Each predicts a different property. We will count from the selected call at 100 or 120 until execution first reaches its following address. The counts exclude argument setup, instructions after the return, code padding and instruction fetch traffic.
+
+Let $n$ again be the byte length before NUL. The function `length` executes one initial copy. Each of the $n$ nonzero bytes costs a load, a comparison, an increment and a jump. The terminating zero takes a load and a comparison. The subtraction and return add two instructions. Thus the dynamic instruction count $I_L$ for this function is
+
+$$
+\begin{aligned}
+I_L(n)&=1+4n+2+2\\
+      &=4n+5.
+\end{aligned}
+$$
+
+The check contributes eight instructions of its own, including its call to `length`. The save function contributes nine, including its call to `check`. We count the initial caller's `jal` once. With $I_s$ for the save path and $I_p$ for the direct preview path,
+
+$$
+\begin{aligned}
+I_s(n)&=1+9+8+I_L(n)\\
+      &=4n+23,\\
+I_p(n)&=1+8+I_L(n)\\
+      &=4n+14.
+\end{aligned}
+$$
+
+For `note`, $n=4$ gives 39 instructions and 30 instructions respectively. The conventional preview wrapper adds six instructions to the direct path, bringing it to 36. The tail wrapper adds one, bringing it to 31. Reducing the wrapper from six instructions to one also removes one four-byte store and one four-byte load of the outer link.
+
+The full save path reserves 32 bytes at peak, although only three words, or 12 bytes, hold saved values. Each saved word is written and read once. The resulting stack traffic measured as the sum of explicit access widths is $3\cdot2\cdot4=24$ bytes. The name needs $n+1$ one-byte loads, and the output needs one four-byte store. The total $V_s$ in bytes is
+
+$$
+\begin{aligned}
+V_s(n)&=24+(n+1)+4\\
+      &=n+29.
+\end{aligned}
+$$
+
+For four input bytes this gives 33 bytes across twelve data accesses. The direct preview uses only one saved word, giving $8+5=13$ bytes across seven accesses, with a peak frame allocation of 16 bytes. The ordinary preview wrapper raises the peak to 32 bytes and the traffic to 21 bytes. The tail wrapper leaves both values at the direct path's levels. No conversion from these counts to elapsed time is possible without further information about the processor and memory system.
+
+**Execution check.** I assembled and linked the fragments with GNU Binutils 2.42 for RV32I, disabling linker relaxation so the listed instruction locations stayed fixed. I ran the linked code in Unicorn 2.1.4 in 32-bit RISC-V mode. The save path for `note` reached 104 after 39 instructions. At entry to `length` the saved words were 104 at 16380, 8208 at 16376 and 216 at 16364. Register `ra` held 312. The final status word was 1. The preview returned to 124 after 30 instructions and left the status word unchanged.
+
+I also checked lengths zero through fifteen, a name containing an embedded zero, the nine-byte UTF-8 example, both wrapper implementations and the two single-instruction omissions. The omitted link reload sent control back to 312. The omitted pointer reload changed the next measured name length from four to five. These runs check the concrete program. The argument about disjoint frames explains why the same restoration rule extends to a deeper chain.
+
+Finally, consider stopping the program at address 404, in the middle of `length`. Saving the PC tells us which byte-load instruction should run. Saving `a1` tells us which byte it should read. Saving `ra` gives us the first return to 312. Even all three together leave out the older links and the original name pointer needed for the subtraction. The next lesson examines what a suspended computation must retain to resume with the same result.
