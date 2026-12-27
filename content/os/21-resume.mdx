@@ -1,0 +1,309 @@
+---
+title: "Resuming a Suspended Computation"
+slug: resuming-a-suspended-computation
+lessonNumber: 21
+date: 2026-12-27
+summary: "Stop an increment after the addition, restore a nested call in the middle of a loop, and follow xv6 through two distinct returns. Learn how to tell whether a saved execution context is sufficient."
+---
+
+An **execution context** is the state a system needs to let a suspended computation continue. At an instruction boundary, the program counter identifies the next operation, registers supply its operands, and memory can contain work that earlier calls still need. We will determine which of those values matter at a particular stop and test the answer by restoring the computation in a fresh processor emulator.
+
+Begin with a counter whose stored value is 12. The processor has already calculated 13. The next instruction should write it. Keeping the register value 13 and changing only the address at which execution resumes can leave the counter at **12, 13 or 14**. Later we will see a subtler failure in which the program returns the right answer to its caller and still writes to the wrong place.
+
+## The instruction boundary between addition and storage
+
+A **precise interruption** gives software a consistent boundary in the instruction sequence. For our example the instructions before that boundary have completed, and the instruction at the saved position has yet to take effect. This is a statement about the state visible to software. The processor may already have fetched later instructions.
+
+Use the RV32I fragment from [Lesson 17](/os/registers-and-intermediate-results/) with the final load added in [Lesson 18](/os/the-program-counter-and-sequential-execution/). Place the first instruction at byte address 4096. Use ordinary little-endian memory. Each instruction occupies four bytes. Let $R_i$ denote the unsigned value of integer register number $i$ and $M[a]$ the unsigned 32-bit word beginning at byte address $a$. Initially $R_{10}=8192$, $R_6=R_7=0$ and $M[8192]=12$. Assume the code is executable, the two loads and the store at this data address are permitted, and the program has exclusive access for now.
+
+```text
+lw   x6, 0(x10)
+addi x6, x6, 1
+sw   x6, 0(x10)
+lw   x7, 0(x10)
+```
+
+At 4096 the [word load](https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html#ldst) reads `0C 00 00 00` at 8192 and puts 12 in `x6`. At 4100 the [immediate addition](https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html#1-1-4-1-integer-register-immediate-instructions) calculates $(12+1)\bmod 2^{32}=13$ and replaces the contents of `x6`. The remainder operation expresses the 32-bit result width. No store has executed. We suspend the program here.
+
+<Figure
+  src="/images/os/resume/pause.webp"
+  alt="An addition at 4100 precedes the shaded store at 4104. A load into x7 follows at 4108."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 21.1</strong> The saved PC is 4104. It identifies the store that must still execute. The computation of its source operand has already finished.</>}
+/>
+
+The [architectural program counter](https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html#1-1-1-programmers-model-for-base-integer-isa) identifies the current instruction. At this boundary the store is current. Write $P$ for its address. The following tuple records the part of the state needed to follow the counter example.
+
+$$
+\begin{aligned}
+P&=4104,\\
+R_6&=13,\qquad R_{10}=8192,\\
+M[8192]&=12.
+\end{aligned}
+$$
+
+The program in memory specifies a rule for changing state. It does not record how many times each rule has already run. Immediately before the addition, the instruction bytes and every data byte were the same as they are now. After the addition, two facts changed together. The PC advanced by four bytes and the source value for the pending store increased by one.
+
+The correct continuation executes `sw x6, 0(x10)`. The effective address is $8192+0=8192$. The word becomes `0D 00 00 00`. The final load reads 13 into `x7` and the PC reaches 4112. We stop our observation there, before executing another instruction.
+
+## Separating a wrong PC from a wrong operand
+
+A restoration error can select the wrong operation or supply a wrong input to the right operation. To isolate the first error, keep the same register values and the original word 12 in three independent runs. Vary only the resume PC.
+
+<Figure
+  src="/images/os/resume/choices.webp"
+  alt="With x6 equal to 13 in every run, starting at 4100 gives a final word of 14, starting at 4104 gives 13, and starting at 4108 gives 12."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 21.2</strong> Only the shaded row executes the pending store exactly once with its intended operand. Starting one instruction early repeats the addition. Starting one late omits the store.</>}
+/>
+
+At 4100 the processor adds one to the restored 13. The store then writes 14 and the last load obtains 14. At 4104 the processor uses 13 directly. At 4108 the only operation left is a load, which obtains the unchanged 12. All three executions reach 4112. A test that checks only the final PC accepts every one of them.
+
+Next fix the PC at 4104 and change one register at a time. Put 77 in the neighboring word at 8196 so the destination of each store can be identified.
+
+- Set `x6` to zero. The store writes zero to 8192 and `x7` receives zero. The instruction location was correct, but the intermediate result was missing.
+- Restore 13 to `x6` and set `x10` to 8196. The store changes the neighboring word from 77 to 13. The next load uses that same wrong address, so `x7` still receives 13. The intended counter stays at 12.
+- Restore `x10` to 8192 and change `x7` to 77 before resuming. The store does not read `x7`. The load at 4108 overwrites it before its old contents are used. The store address, store value and final load now agree with the original execution.
+
+The second case explains why a successful readback from the same pointer is a weak test. Both instructions depend on `x10`. If the pointer is wrong in the same way for both, they agree with each other. An independent check of the intended word at 8192 catches the error.
+
+The third case illustrates **liveness**. At 4104 the incoming values of `x6` and `x10` both have future uses. The old value of `x7` has none within our observation interval. A general operating system cannot assume that arbitrary user code will overwrite `x7` at its next opportunity. The set of values needed for this fragment is smaller than the set a general interrupt handler must be prepared to preserve. Even a live value need not always be copied literally. In this exclusive example a restorer that knows exactly where the program stopped can reconstruct 13 from the unchanged 12 before returning to 4104. We will see what happens to that argument if another thread can write the word.
+
+## A consistent snapshot and a test for sufficiency
+
+A snapshot is **consistent** when its components describe one possible boundary of the execution being saved. Reading each component correctly is insufficient if execution advances between those reads.
+
+Suppose a recorder samples the PC just before the addition, lets the addition finish and then reads `x6`. Each sample is accurate. Together they describe a state that never occurred in this run.
+
+<Figure
+  src="/images/os/resume/mixed.webp"
+  alt="Before addition the PC is 4100, x6 is 12 and the word is 12. After addition the PC is 4104, x6 is 13 and the word is 12. The highlighted cells select 4100 and 13 from different rows."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 21.3</strong> Combining the two shaded values causes the restored program to add one twice. The unchanged memory word cannot reveal which boundary was intended.</>}
+/>
+
+A kernel can save registers with a sequence of stores because the interrupted user instruction stream has stopped. The handler must preserve each incoming register before using it for another purpose. A snapshot of shared memory requires separate reasoning because stopping one thread need not stop other writers.
+
+We can make the requirement on a saved record precise. Fix a program, an observation interval and an execution model. In the next few sections, the model has one thread, ordinary memory, fixed code and permissions, no externally supplied inputs and deterministic instruction behavior. Define the **remaining trace** to be the ordered instruction addresses, explicit data reads and writes with their addresses and values, and the selected results at the stopping point. Elapsed time and cache activity are outside this definition.
+
+Let $s$ denote a possible starting state for resumption, $C(s)$ all information available to the restorer, including retained memory, and $T(s)$ the remaining trace from $s$. A necessary condition for a record to suffice is
+
+$$
+C(s)=C(t)\ \Longrightarrow\ T(s)=T(t).
+$$
+
+Here $t$ is another possible state of the same program. If two different required traces produce the same record, a restorer given that record must make the same choice in both cases. It cannot produce both answers. This is a practical way to disprove a proposed saving scheme. Find two valid stops it cannot distinguish and identify the first required action that differs.
+
+For example, a record consisting of the program's memory alone is identical immediately before and immediately after the addition. The first remaining instruction is 4100 in one case and 4104 in the other. Even though both uninterrupted runs finish with 13, the record fails the trace criterion. If the only observation were the final value of a private counter, a deliberate recomputation could sometimes suffice. The choice of observation changes the claim.
+
+**A constructive sufficiency argument.** For a concrete restore procedure $D$, we want $T(D(C(s)))=T(s)$. Suppose the restored state has the same PC, fetches the same instruction, supplies the same register operands and permitted memory values, and preserves every other value needed later. The instruction produces the same observable effects and the same successor PC. If the resulting states still agree on everything the next step can use, we can apply the argument again. Induction gives identical traces through the stopping point.
+
+The critical proof obligation is preservation across steps. Equality of the first instruction's operands settles only the first step. The program from the previous lesson provides a case in which the first several instructions agree while a later return depends on a value saved much earlier.
+
+## Resuming inside the name-length loop
+
+Return to the save path in [Lesson 20](/os/function-calls-return-addresses-and-stack-frames/). This is a separate program with its own memory image. The name `note` now occupies four bytes beginning at 8192, followed by a zero terminator. The function `save` calls `check`, which calls `length`. The input pointer is in `a0`, the moving cursor in `a1`, and the most recent return address in `ra`. The names are the [RISC-V register conventions](https://riscv-non-isa.github.io/riscv-elf-psabi-doc/#_integer_register_convention) for `x10`, `x11` and `x1` respectively.
+
+The loop visits address 404 once for every byte it examines. Its first four instructions, at 404, 408, 412 and 416, are
+
+```text
+loop:
+    lbu  t0, 0(a1)
+    beq  t0, zero, end
+    addi a1, a1, 1
+    jal  zero, loop
+end:
+    sub  a0, a1, a0
+    jalr zero, 0(ra)
+```
+
+The subtraction at 420 obtains the byte length. The return at 424 resumes the caller. Stop on the **third** visit to 404, before the load. The first two visits read `6E` and `6F`, the bytes for `n` and `o`. Each was nonzero and caused one cursor increment. The original pointer remains 8192 and the cursor is $8192+2=8194$.
+
+<Figure
+  src="/images/os/resume/cursor.webp"
+  alt="The five bytes 6E 6F 74 65 00 occupy addresses 8192 through 8196. Register a0 points to 8192 and a1 points to the shaded 74 at 8194."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 21.4</strong> The same instruction at 404 runs for every byte. The cursor identifies the next byte. The starting pointer is still needed for a subtraction after the loop.</>}
+/>
+
+The next three loads obtain `74`, `65` and `00`. The first two cost four instructions each. The zero costs a load and a taken branch. The subtraction and return add two more. Thus there are $2\cdot4+2+2=12$ instructions left in `length`. Its caller `check` has five left, and `save` also has five. The whole remaining computation takes 22 instructions before reaching 104.
+
+There are three useful ways to perturb this stop.
+
+**Change only `t0`.** Its last value was `0x6F`. Replace it with `0xFF`. At 404 the new load writes `0x74` to `t0` before the branch reads it. The remaining trace is unchanged. At 408 a change to `t0` could alter the branch immediately. A register's relevance can change across a single instruction.
+
+**Reset the cursor.** Set `a1` to 8192 while leaving the PC at 404. The loop rereads the first two bytes. The new length is still four and the decision is still one, but there are eight extra instructions and two extra byte reads. The remaining count becomes $22+2\cdot4=30$. If a test observes only the decision, it cannot tell that the loop lost its position.
+
+**Lose the starting pointer.** Keep `a1` at 8194 and replace `a0` with 8197. All three remaining byte reads and all three branch decisions are identical to the correct ones. At 420 the subtraction now computes
+
+$$
+\begin{aligned}
+n&=(8196-8197)\bmod 2^{32}\\
+ &=4{,}294{,}967{,}295.
+\end{aligned}
+$$
+
+Here $n$ is the unsigned byte length returned by the flawed execution. The check accepts lengths one through eight by testing whether $(n-1)\bmod 2^{32}$ is less than eight. The incorrect value gives 4,294,967,294 after subtraction, so the check rejects `note`. The first incorrect result of the subtraction appears at address 420, sixteen code bytes beyond the restored PC. The incorrect input was already present when execution resumed.
+
+## A saved stack pointer still needs the stack
+
+At the same visit to 404, `ra` contains 312 and the stack pointer `sp` contains 16352. The link 312 tells `length` where to return. The outer callers have already saved their own links and a pointer into the editor's data. Those values remain in two sixteen-byte frames.
+
+<Figure
+  src="/images/os/resume/stack.webp"
+  alt="The stack words at 16364, 16376 and 16380 contain 216, 8208 and 104 respectively."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 21.5</strong> The first and last words are older return addresses. The shaded word is a pointer to the status field. Preserving only the return addresses would lose the destination of the final write.</>}
+/>
+
+Follow the memory dependencies after `length` returns. The check turns the length four into acceptance value one. It recovers its link from offset 12 of the current frame. After it releases sixteen bytes, the save function recovers the output pointer from offset 8 of the older frame and its own link from offset 12. Let $s=16352$ be the saved stack address in bytes. The three loads obtain
+
+$$
+\begin{aligned}
+M[s+12]&=M[16364]=216,\\
+M[s+16+8]&=M[16376]=8208,\\
+M[s+16+12]&=M[16380]=104.
+\end{aligned}
+$$
+
+The order of the resumed control transfers is 312, 216, 104. Between the last two the instruction at 220 stores the decision at 8208. When the outer frame is released, the stack pointer becomes $16352+16+16=16384$.
+
+We can produce two genuine stops with identical PCs and integer registers. Initialize two possible output words at 8208 and 8212 to `0xFFFFFFFF`. In one run the caller passes 8208 in `a1`. In the other it passes 8212. In each run `save` stores that argument at 16376. At 400, `length` replaces `a1` with the name pointer. By the third visit to 404, both runs have exactly the same register values. Comparing their memory images reveals just one different byte. The words `10 20 00 00` and `14 20 00 00` at 16376 differ only at their lowest address. The same return instructions run, the same decision is computed and the same final PC is reached. The first execution writes one to 8208 and the second writes one to 8212. In each case the other word remains untouched. This gives two states with identical register snapshots and different required memory effects. If the first execution resumes with the second execution's stack, the program writes to the wrong field. A register-only record cannot reproduce both if the stack contents are lost.
+
+Changing the word at 16380 from 104 to 124 instead preserves the output write and changes the final destination of control. In this example those two locations are distinct observation endpoints. Restoring the data result cannot reconstruct the correct caller. Restoring the caller cannot reconstruct the data result either.
+
+A scheduler normally leaves the user stack in the process's address space. The program needs those bytes to remain available under the correct addressing rules. It does not require the scheduler to copy each call frame into a second data structure on every switch.
+
+## The same virtual address can select different storage
+
+A saved pointer is a number. The operating system must also preserve the context that gives the number meaning. In a paged system a **virtual address** used by an instruction is translated through a mapping that selects a physical page and specifies access permissions.
+
+Consider a separate example using [RISC-V Sv32 translation](https://docs.riscv.org/reference/isa/v20260120/priv/supervisor.html#translation) with ordinary 4 KiB pages. Let $B=4096$ bytes be the page size, $v$ a virtual byte address, $q$ its virtual page number and $o$ its offset in bytes. Suppose process $A$ maps page $q$ to physical page number $f_A(q)$. For a successful translation to a physical byte address $p_A$,
+
+$$
+\begin{aligned}
+q&=\lfloor v/B\rfloor,\\
+o&=v-qB,\\
+p_A&=B f_A(q)+o.
+\end{aligned}
+$$
+
+The floor counts the complete pages preceding $v$. Subtraction leaves the offset within the page. Translation replaces the page number and preserves that offset. At $v=8192$, $q=2$ and $o=0$. Assume process A maps page 2 to frame 5 and process B maps it to frame 9. Both mappings allow writes.
+
+<Figure
+  src="/images/os/resume/maps.webp"
+  alt="Virtual address 8192 in process A translates to physical address 20480. The same virtual address in process B translates to 36864."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 21.6</strong> The offset is zero in both cases. The two shaded addresses differ because the selected physical page numbers are 5 and 9.</>}
+/>
+
+Put the same code in both processes at the same virtual instruction address. If the counter belongs to A, the pending store should select $5\cdot4096=20480$. Using B's mapping selects $9\cdot4096=36864$. The separation is $4\cdot4096=16384$ bytes, even with identical register contents. The instruction can succeed while changing the wrong object.
+
+The reverse observation also matters. A private page can move to a different physical frame while a process is stopped. If its contents, permissions and relevant sharing relationships are preserved, and translations are updated correctly, the instructions in this example cannot distinguish the move. Our trace records virtual addresses and the values accessed there. A copy that breaks sharing with another mapping would require a different analysis.
+
+On RISC-V, [`satp`](https://docs.riscv.org/reference/isa/v20260120/priv/supervisor.html#satp) selects supervisor address translation information, including the translation mode and, for the paged modes considered here, the root page-table location and an address-space identifier. The kernel needs a way to reestablish the right address space. It can derive that information from the process record. Saving a numeric pointer in a register file does not save the mappings it depends on.
+
+## Two separate returns in the xv6 kernel
+
+A timer interrupt can stop a user program, run kernel code and cause a scheduler to select another process. Later, two distinct transfers of control are required. First the original process resumes inside the kernel. Then the kernel resumes its user program. Each transfer needs a saved instruction position and a stack appropriate to the code being resumed.
+
+We will follow the RISC-V version of the xv6 teaching kernel. It uses 64-bit integer registers. Our preceding instruction examples used RV32I. The following offsets and sizes come from the linked xv6 code. The small counter values illustrate the roles of the fields.
+
+### Trap entry preserves the user instruction boundary
+
+Assume an interrupt is taken from user mode into supervisor mode just before the store at 4104. The processor places that address in [`sepc`](https://docs.riscv.org/reference/isa/v20260120/priv/supervisor.html#11-1-1-7-supervisor-exception-program-counter-sepc-register). It updates the [supervisor status fields](https://docs.riscv.org/reference/isa/v20260120/priv/supervisor.html#sstatus) and transfers control to the configured handler. The saved address is a property of this interruption. An ordinary function's return link in `ra` can have an entirely different value.
+
+The [xv6 entry assembly](https://raw.githubusercontent.com/mit-pdos/xv6-riscv/fa2ddcb7ca87a77af579380a6eafd5aff163b44f/kernel/trampoline.S) saves the interrupted program's integer registers into its **trapframe**, a memory record for returning to user execution. It first preserves `a0` in `sscratch` so that it can use `a0` as the address of the trapframe. Among the fields in [the structure definition](https://raw.githubusercontent.com/mit-pdos/xv6-riscv/fa2ddcb7ca87a77af579380a6eafd5aff163b44f/kernel/proc.h) are the user link at byte offset 40, the user stack pointer at 48, `t1` at 80 and `a0` at 112.
+
+For the counter, `t1` is `x6` and `a0` is `x10`. The two slots therefore hold 13 and 8192. The kernel can now reuse those register names for its own work. It obtains a kernel stack pointer from a different field at offset 8 and switches to the kernel page table. In [`usertrap`](https://raw.githubusercontent.com/mit-pdos/xv6-riscv/fa2ddcb7ca87a77af579380a6eafd5aff163b44f/kernel/trap.c) the kernel copies `sepc` to the process's saved `epc` field at offset 24. This copy preserves the user position even if a later trap changes the hardware register.
+
+### The scheduler suspends a kernel call
+
+In the timer case, `usertrap` calls `yield`. The [process management code](https://raw.githubusercontent.com/mit-pdos/xv6-riscv/fa2ddcb7ca87a77af579380a6eafd5aff163b44f/kernel/proc.c) acquires the process lock, marks the process runnable and calls `sched`. This is an ordinary kernel call chain. Its return links refer to kernel instructions, and its active frames are on the kernel stack.
+
+The key operation in `sched` is a call to `swtch` with pointers to the outgoing process's kernel context and the current CPU's scheduler context. The [switch assembly](https://raw.githubusercontent.com/mit-pdos/xv6-riscv/fa2ddcb7ca87a77af579380a6eafd5aff163b44f/kernel/swtch.S) saves `ra`, `sp` and the twelve registers `s0` through `s11` into the outgoing record. It loads the corresponding registers from the incoming record and executes `ret`. Because `ra` and `sp` have both been replaced, this return continues the scheduler's earlier call on the scheduler's stack.
+
+<Figure
+  src="/images/os/resume/kernel.webp"
+  alt="Selected user trapframe fields are epc, ra and sp. The kernel switch context contains ra, sp and s0 through s11."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 21.7</strong> The two shaded positions answer different questions. The user epc identifies an interrupted instruction. The kernel ra identifies where a suspended kernel call will return. Other user fields are omitted.</>}
+/>
+
+The corresponding process record has no separate PC field in `struct context`. For this switch the return link already identifies where the kernel call must continue. The [calling convention](https://riscv-non-isa.github.io/riscv-elf-psabi-doc/#_integer_register_convention) lets compiled kernel code assume that the saved-register group survives an ordinary call. A caller that needs a temporary register after the call must protect its value itself. User code received no comparable chance to prepare for an interrupt. This is why the small switch record can coexist with a much larger trapframe.
+
+### Returning to the original program
+
+When the scheduler later selects this runnable process, it marks it running and calls `swtch` in the other direction. The restored kernel link returns into `sched`. The suspended kernel call chain continues through `yield` and back to `usertrap`. At this point the user store has still not executed.
+
+The [return preparation code](https://raw.githubusercontent.com/mit-pdos/xv6-riscv/fa2ddcb7ca87a77af579380a6eafd5aff163b44f/kernel/trap.c) sets up supervisor status for a return to user mode and writes the saved user `epc` into `sepc`. The trampoline switches to the process's user page table with the required translation synchronization, restores the user registers and executes [`sret`](https://docs.riscv.org/reference/isa/v20260120/priv/machine.html#otherpriv). The processor resumes at 4104 with 13 and 8192 available to the store. The kernel's earlier `ret` and this final `sret` serve different execution contexts.
+
+A different trap can require a different resume policy. For a user system call in this xv6 version, `sepc` identifies the four-byte `ecall` instruction. The handler advances the saved user position by four because the system call is being serviced. Applying that increment indiscriminately to our timer interruption would select 4108 and omit the store. The saved address must be interpreted together with the reason control entered the handler.
+
+## How much state is copied during a switch
+
+Preserving a value and copying its bytes on every switch are different operations. We can count the memory traffic of the xv6 switch routine precisely by reading its assembly, then compare that number with the size of the retained user state.
+
+Let $g$ count the register slots in one kernel switch record. There is one return link, one stack pointer and twelve saved integer registers. Let $w=8$ bytes be the size of a 64-bit slot. If $S$ is the size of the record and $V$ the sum of explicit context load and store widths for one invocation of `swtch`, then
+
+$$
+\begin{aligned}
+g&=1+1+12=14,\\
+S&=gw=112\ \text{bytes},\\
+V&=2gw=224\ \text{bytes}.
+\end{aligned}
+$$
+
+The factor of two counts one outgoing save and one incoming restore. The last slot begins at $13\cdot8=104$ and ends at byte offset 111. That agrees with the last `sd` and `ld` in the assembly. Going from one running process into the scheduler and from there into a selected process takes two such invocations, giving $2\cdot224=448$ bytes of explicit context accesses for those two calls alone.
+
+The xv6 trapframe contains 31 writable integer register slots and five additional 64-bit fields. These are the kernel page-table value, kernel stack pointer, kernel trap address, saved user PC and kernel hardware-thread identifier. Its field payload is $(31+5)\cdot8=288$ bytes. The fact that xv6 maps a page for this structure does not mean it transfers a page of register values on every trap. Nor does the field count tell us how often each field is touched.
+
+The 448-byte calculation excludes the trap entry and exit operations, the scheduler's own memory accesses and any stack traffic of the surrounding calls. It gives neither elapsed cycles nor traffic to main memory. It also excludes copying the two suspended stacks. Their backing memory can remain in place while the saved pointers identify the active frames. This is how a fixed-size kernel switch record can resume a call chain whose depth varies.
+
+## Resumption, recomputation and a changing shared word
+
+The induction argument assumed a fixed environment. In a running operating system another thread can legitimately change shared memory while the first thread is suspended. A correct restoration preserves the interrupted thread's private execution state. It need not recreate a historical version of every shared object.
+
+Return to the counter just before the store. The suspended thread has computed 13 from 12. Let another thread run to completion during the pause and write 20 to the shared word. Assume a single processor and the explicit ordering just described. After the first thread resumes, its store reads `x6` and `x10`. It does not reread the previous counter value.
+
+<Figure
+  src="/images/os/resume/shared.webp"
+  alt="With x6 equal to 13, a word initially containing 12 becomes 13. A word changed to 20 during the pause also becomes 13."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 21.8</strong> The shaded 20 is an intervening write. The same correctly restored instruction overwrites it with 13. Saving registers does not make the full increment atomic.</>}
+/>
+
+If the requirement was that the two operations appear in some serial order, there are only two possibilities. Incrementing 12 before the other thread writes 20 leaves 20. Writing 20 first and then incrementing leaves 21. The observed 13 matches neither serial outcome. Correctly preserving the thread and correctly synchronizing the counter are separate obligations. The [atomic counter discussion in Lesson 17](/os/registers-and-intermediate-results/) shows how an indivisible read-modify-write can address the second obligation on a single word.
+
+The same example gives a precise boundary for a proposed optimization. Suppose a recovery routine tries to reconstruct the pending result by restarting the original load and addition. Let $n$ be the original loaded word, $m$ its value at restart and $Q=2^{32}$. Denote the saved and recomputed results by $v_s$ and $v_r$.
+
+$$
+\begin{aligned}
+v_s&=(n+1)\bmod Q,\\
+v_r&=(m+1)\bmod Q.
+\end{aligned}
+$$
+
+Subtracting one modulo $Q$ from both sides of an equality shows that $v_s=v_r$ exactly when $n=m$ for unsigned 32-bit words. For the private unchanged word, restarting at 4096 obtains 12 again and eventually writes 13. It uses four remaining instructions instead of two and performs an additional read. For the shared word changed to 20, restarting writes 21 while exact resumption writes 13. Changing the resume address has changed the operation.
+
+Even equality of the two numeric results would not justify replaying a read with externally visible effects. The argument applies to the ordinary memory in the example. An operating system also has to account for resources and external events that are absent from this small model.
+
+## Testing the entire remaining execution
+
+I assembled the four counter instructions and the save path from Lesson 20 with GNU Binutils 2.42 for RV32I and ran the linked code in Unicorn 2.1.4. I recorded a snapshot immediately before each executed instruction. For the counter there were four such stops. For the name `note` there were 39. The latter count includes repeated visits to the same instruction addresses.
+
+For each stop I created a fresh emulator with the same code, memory layout and permissions. I supplied the saved PC and the 31 writable integer registers and copied the two 4 KiB data and stack pages. In this deliberately small model the saved register payload was $(1+31)\cdot4=128$ bytes and the copied memory payload was $2\cdot4096=8192$ bytes. The total was 8,320 bytes, excluding the preinstalled code and emulator bookkeeping. The copied pages make the test independent of the old emulator's memory. Ordinary scheduling can retain those pages instead.
+
+I compared the resumed trace with the portion of the uninterrupted trace beginning at the same dynamic instruction. Each comparison included instruction addresses, explicit memory access directions, addresses, widths and values, and the final PC, integer registers and data and stack bytes. All 43 comparisons matched. The altered-PC, cursor, output-pointer and shared-word cases above were separate tests of which differences the observations could detect.
+
+The experiment checks two integer programs. It does not run the xv6 kernel or measure a physical context switch. The privileged behavior follows from the RISC-V specification and the implementation details from the cited xv6 source. Programs that use other architectural facilities can require additional state. A general restoration rule must name the machine features and the observations it promises to preserve.
+
+Throughout this lesson we began with an instruction address, available code, working memory mappings and a stack that earlier instructions had established. At power-on there may be no suspended application and no such user stack. The next lesson starts at the processor's first instruction after reset and follows how firmware establishes the conditions for an operating system to run.
