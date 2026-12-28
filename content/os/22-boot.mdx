@@ -1,0 +1,307 @@
+---
+title: "From Reset to the First Linux Process"
+slug: from-reset-to-the-first-linux-process
+lessonNumber: 22
+date: 2026-12-28
+summary: "Trace six instructions from the RISC-V reset vector, calculate where Linux fits in RAM, and follow the handoff to PID 1. Compare a missing kernel, a missing root filesystem and a missing application."
+---
+
+**Booting** is the sequence of operations that takes a processor from its reset state to a running operating system. **Firmware** is software supplied with a platform that can execute before the operating system is available. It establishes conditions that later programs need, including usable memory and a description of the hardware. We will trace the first instruction, calculate how the kernel gets its starting address and identify which software has already run when an application cannot be found.
+
+In [Lesson 21](/os/resuming-a-suspended-computation/) we could resume a program because someone had preserved its program counter, registers, stack and address space. At a cold start there is no suspended editor to restore. The processor must be able to fetch an instruction before any operating system can allocate a stack, open a file or select a process.
+
+I followed one boot in a 64-bit RISC-V virtual machine, then changed the inputs to isolate several failures. The most useful evidence came from comparing two observations. A firmware message reported where it **intended** to transfer control. A processor trace showed which instruction actually ran there. The distinction applies again when Linux tries to start its first user program.
+
+## Reset supplies the first instruction address
+
+A **hardware thread**, or hart in RISC-V terminology, has its own architectural instruction position and register state. Reset puts the hart into a state defined partly by the processor architecture and partly by the platform. The [RISC-V reset rules](https://docs.riscv.org/reference/isa/v20260120/priv/machine.html#reset) select machine mode, clear the machine interrupt-enable bit and set the program counter to an implementation-defined address called the **reset vector**.
+
+Machine mode, abbreviated M-mode, is the privilege level at which the low-level firmware in this example begins. The reset vector must select a region from which the processor can obtain code. The platform can arrange for read-only memory, or ROM, to respond to those instruction fetches immediately. The processor needs neither a directory entry nor a filesystem driver to fetch from a known address.
+
+On a physical board, initial code can reside in on-chip ROM while the external memory controller still needs configuration. A small loader can use available on-chip storage to prepare dynamic RAM and obtain the next program from a boot device. The [U-Boot description of its secondary program loader](https://docs.u-boot.org/en/latest/develop/spl.html) gives a concrete example in which this early stage initializes SDRAM and loads the larger bootloader. That larger loader can [search the available boot media](https://docs.u-boot.org/en/latest/develop/bootstd/overview.html), read a kernel image from storage into RAM, prepare the arguments and transfer control to the kernel entry. Board design determines which work has already been done when each stage begins.
+
+For the numerical trace I used [QEMU's RISC-V `virt` machine](https://www.qemu.org/docs/master/system/riscv/virt.html) with one hart, 256 MiB of guest RAM, OpenSBI 1.7 firmware and an Ubuntu Linux 6.8.0-31-generic RISC-V kernel. QEMU 8.2.2 emulated the processor in software. The guest had a serial console, no disk and no network device. A small initial filesystem supplied the user programs.
+
+<Figure
+  src="/images/os/boot/start.webp"
+  alt="The observed entry addresses are 0x1000 for ROM, 0x80000000 for OpenSBI and 0x80200000 for Linux."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 22.1</strong> Only the shaded address is the reset vector. The next two addresses become current through transfers executed by software. These values belong to this virtual machine configuration.</>}
+/>
+
+The [QEMU board definition](https://raw.githubusercontent.com/qemu/qemu/v8.2.2/hw/riscv/virt.c) places the reset ROM at `0x1000` and RAM at `0x80000000`. The first guest instruction ran at `0x1000` in M-mode. A second board using the same instruction set could start elsewhere. The architecture tells us which properties survive a change of board. The board's memory map tells us where to look for its first bytes.
+
+There is an important difference between this direct boot and a board that reads a kernel from storage. QEMU runs as a program on the host computer. Before the guest hart starts, QEMU reads the selected firmware and kernel files, places their bytes in guest memory and constructs a small ROM program. The first **guest** instruction runs after this host-side preparation. We can inspect the resulting memory without assuming that the guest has already executed a loader.
+
+## Six ROM instructions establish the firmware arguments
+
+The first four bytes in the ROM dump were `97 02 00 00`. RISC-V instruction parcels put the least significant bits at the lower addresses. The first two bytes therefore contribute $151+2\cdot256=663$ to the instruction word. The other two bytes are zero, giving `0x00000297`.
+
+<Figure
+  src="/images/os/boot/rom.webp"
+  alt="Addresses 0x1000 through 0x1003 contain 97 02 00 00. They encode auipc t0, 0."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 22.2</strong> The first instruction copies its own address into t0 by adding a zero displacement. This supplies a base address without relying on a preexisting stack or pointer.</>}
+/>
+
+The instruction is `auipc t0, 0`. The operation adds an upper immediate to the address of the instruction itself. With immediate zero the result in `t0` is `0x1000`. The following instructions can now address data stored beside the code. This is the same use of the current PC as a numerical input that we encountered in [Lesson 20](/os/function-calls-return-addresses-and-stack-frames/).
+
+Here is the six-instruction sequence from the trace, using hexadecimal instruction addresses and decimal displacements. The [reset vector construction in QEMU 8.2.2](https://raw.githubusercontent.com/qemu/qemu/v8.2.2/hw/riscv/boot.c) supplies the encodings for this RV64 configuration.
+
+```text
+0x1000  auipc t0, 0
+0x1004  addi  a2, t0, 40
+0x1008  csrr  a0, mhartid
+0x100C  ld    a1, 32(t0)
+0x1010  ld    t0, 24(t0)
+0x1014  jr    t0
+```
+
+The register `t0` is a temporary. Registers `a0`, `a1` and `a2` carry arguments to the firmware. An `ld` reads an eight-byte value on this 64-bit machine. In the listing `csrr` reads a control and status register, and `jr` performs a register-indirect jump without retaining a return link.
+
+Six four-byte instructions occupy $6\cdot4=24$ bytes. Two eight-byte values follow. Let $R$ be the ROM base in bytes. The addresses of the firmware pointer, the hardware description pointer and the following information record are
+
+$$
+\begin{aligned}
+p_f&=R+24,\\
+p_d&=R+24+8,\\
+p_i&=R+24+8+8.
+\end{aligned}
+$$
+
+For $R=4096$ these are 4120, 4128 and 4136, or `0x1018`, `0x1020` and `0x1028`. The first two are locations of stored pointers. The third is the address of a record itself. This difference explains why the instruction at `0x1004` uses arithmetic and the instructions at `0x100C` and `0x1010` use loads.
+
+<Figure
+  src="/images/os/boot/pointers.webp"
+  alt="ROM address 0x1018 contains 0x80000000 and ROM address 0x1020 contains 0x8FE00000."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 22.3</strong> Each row pairs an eight-byte storage location with its value. The jump uses the value loaded from 0x1018. Jumping to 0x1018 would instead fetch the bytes of the pointer.</>}
+/>
+
+At `0x1004` the addition places `0x1028` in `a2`. At `0x1008` the processor reads its hart identifier into `a0`. The sole hart here has identifier zero. At `0x100C` the first load uses the base 4096 and offset 32 to obtain `0x8FE00000` in `a1`. At `0x1010` the second load still sees the original base 4096. It adds 24, reads the value at `0x1018` and replaces `t0` with `0x80000000`.
+
+Only now can the instruction at `0x1014` jump to the firmware. Reversing the two loads would replace the base too soon. The hardware description load would then use `0x80000000 + 32 = 0x80000020`, inside the firmware image. Both addresses could be readable, yet the second ordering would supply the wrong argument. The six instructions establish the firmware's inputs through ordinary data dependencies.
+
+## Placing Linux in RAM without overwriting another stage
+
+A loader must place the next program where the processor can execute it and where its memory use is compatible with the other objects that must remain alive. The file length, the alignment of the entry point and the memory required by the loaded program are three separate constraints.
+
+For this machine let $D$ be the RAM base in bytes, $S$ the RAM size in bytes and $E=D+S$ the exclusive end. The address range is $[D,E)$. A mebibyte, abbreviated MiB, contains $2^{20}$ bytes. With $D$ equal to `0x80000000` and $S=256\cdot2^{20}$, the size is `0x10000000` and the end is `0x90000000`. The byte at the end address is outside RAM.
+
+I supplied the raw `fw_dynamic.bin` file to QEMU. Its exact size $F$ was 273,064 bytes, or `0x42AA8`. The [QEMU firmware and kernel loading routines](https://raw.githubusercontent.com/qemu/qemu/v8.2.2/hw/riscv/boot.c) return the first address after a raw firmware file and round it upward for the kernel. For RV64 this path uses an alignment $A$ of 2 MiB, matching the [Linux kernel placement requirement](https://docs.kernel.org/arch/riscv/boot.html#kernel-location).
+
+Let $U$ be the end of the loaded firmware bytes and $K$ the first aligned address at or above $U$. Then
+
+$$
+\begin{aligned}
+U&=D+F,\\
+K&=A\left\lceil U/A\right\rceil.
+\end{aligned}
+$$
+
+Dividing by $A$ measures the end in alignment units. The ceiling chooses the smallest whole unit that reaches it. Multiplication restores the byte address. The firmware ends at `0x80042AA8`. Because $D$ is already aligned and $0<F<A$, the first eligible boundary is $D+A$, or `0x80200000`. That leaves $2{,}097{,}152-273{,}064=1{,}824{,}088$ bytes between the end of the file copy and the kernel entry.
+
+This gap is not a free-memory estimate. Executing firmware can require additional working storage, and the kernel must respect [resident firmware reservations](https://docs.kernel.org/arch/riscv/boot.html#reserved-memory-for-resident-firmware). The trace itself shows why. OpenSBI reported a firmware footprint of 317 KB, larger than the supplied binary. The raw loader's arithmetic answers only where it placed the next file.
+
+The [RISC-V Linux image header](https://docs.kernel.org/arch/riscv/boot-image-header.html) provides a second check. In this image, the eight-byte little-endian field at offset 8 specifies a load offset of `0x200000`. The field at offset 16 specifies an effective image size $L$ of `0x02598000`, or 39,419,904 bytes. The actual file contains 38,595,584 bytes. The two possible ends are
+
+```text
+K + file length     0x826CEC00
+K + image_size      0x82798000
+```
+
+The difference is 824,320 bytes. To see why it matters, consider a hypothetical loader placing a new object at `0x82700000`. That address is 201,728 bytes above the file end, yet it lies inside the kernel's effective interval. A check that considered only the file length would accept the placement. We can predict the exact write that would overwrite this object. The [Linux entry assembly](https://raw.githubusercontent.com/torvalds/linux/v6.8/arch/riscv/kernel/head.S) clears the region for zero-initialized data, called the BSS. Disassembling the Ubuntu image showed a loop writing eight zero bytes at a time, starting at `0x826CF000` and stopping before `0x82797018`. The proposed address is `0x31000` bytes from the start of that region. Dividing $200{,}704$ bytes by eight bytes per store gives 25,088. After that many stores, the very next store would clear the first eight bytes of our object.
+
+The original alignment calculation also has a boundary case. If the firmware file occupied exactly 2 MiB, its end would already be `0x80200000`. Rounding up would keep that address. One additional byte would move the candidate entry to `0x80400000`. The alignment rule predicts that placement jump. A loader must still check the resulting layout against the requirements of the selected kernel and the available memory.
+
+## Passing the memory map to the kernel
+
+An instruction address alone does not tell Linux how much RAM exists or which devices are present. A **device tree** describes the platform as nodes with properties. A **flattened device tree** (FDT) encodes that description in a contiguous sequence of bytes, often called a device tree blob (DTB). On this boot path `a1` holds the physical address of that blob.
+
+QEMU constructs the tree from the virtual board configuration. In the [address calculation used for this board](https://raw.githubusercontent.com/qemu/qemu/v8.2.2/hw/riscv/boot.c) it packs the tree, obtains its size and places it near the upper end of RAM. For the two memory sizes tested here, the entire RAM range lies below QEMU's additional 3 GiB placement limit. Let $B$ be the packed tree size in bytes and $T$ the selected address. Using the same 2 MiB alignment $A$,
+
+$$
+T=A\left\lfloor\frac{E-B}{A}\right\rfloor.
+$$
+
+The start must satisfy $T+B\le E$. Subtracting the size first gives the largest possible unaligned start. Rounding down chooses the greatest aligned address that still fits. Rounding upward instead could put the start at $E$, leaving no room for even the first byte.
+
+In a paused 256 MiB machine I read the tree before the first guest instruction. Its declared size was 4,491 bytes. Since $E$ is aligned and the tree fits in one alignment unit, $T=E-A$. Subtracting `0x00200000` from `0x90000000` gives `0x8FE00000`. With 512 MiB, the exclusive end becomes `0xA0000000` and the same rule gives `0x9FE00000`.
+
+<Figure
+  src="/images/os/boot/space.webp"
+  alt="The device tree pointer a1 is 0x8FE00000 with 256 MiB of RAM and 0x9FE00000 with 512 MiB."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 22.4</strong> Increasing RAM by 256 MiB moved the device tree by 256 MiB. The firmware and kernel entry addresses stayed fixed because their placement depends on the low end of RAM.</>}
+/>
+
+I repeated the boot with the larger memory setting. OpenSBI reported the predicted new pointer, and the same first user program ran. A kernel that hard-coded the pointer from the smaller configuration would look 256 MiB below the actual blob. Passing the address in a register allows the same binary to handle both placements.
+
+The pointer also needs a format. The [device tree header specification](https://devicetree-specification.readthedocs.io/en/stable/flattened-format.html#header) defines a fixed identifying value called the magic number, followed by the size of the complete structure. Each is a 32-bit **big-endian** integer. The byte order belongs to the file format even when the processor normally loads little-endian data.
+
+<Figure
+  src="/images/os/boot/tree.webp"
+  alt="The first four bytes of the captured tree are D0 0D FE ED. Its next four are 00 00 11 8B."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 22.5</strong> The upper word identifies the format. The lower word gives the size before firmware processing. Its two shaded bytes contribute 17 times 256 plus 139 bytes.</>}
+/>
+
+The first word decodes to `0xD00DFEED`. The second is `0x0000118B`, or $17\cdot256+139=4491$. Interpreting those same size bytes as a native little-endian integer produces `0x8B110000`, larger than the machine's entire RAM. An early parser can check the signature and compare the size against the available range before following internal offsets. The captured size describes the initial blob. Firmware can modify the tree before passing it on.
+
+The tree's memory node described RAM starting at `0x80000000` with length `0x10000000`. Its `/chosen` node also identified an initial filesystem archive beginning at `0x88200000` and ending at `0x88200800`. These properties will matter after the kernel starts. A correct instruction entry with a wrong pointer can let the first instructions execute while preventing later device and memory discovery.
+
+## OpenSBI changes privilege and transfers control
+
+The jump from the ROM into OpenSBI leaves the hart in M-mode. OpenSBI implements the Supervisor Binary Interface, or SBI, through which supervisor software can request certain services from more privileged firmware. For this example its startup code must also transfer control to the operating system in supervisor mode, abbreviated S-mode.
+
+The two transfers use different inputs. The ROM reads the firmware address from `0x1018`. OpenSBI's [dynamic firmware interface](https://raw.githubusercontent.com/riscv-software-src/opensbi/v1.7/docs/firmware/fw_dynamic.md) receives the address of a record in `a2`. The record tells it where the **next** program starts. This is why the first instructions computed `a2 = 0x1028` even though the ROM could already jump to the firmware without it.
+
+I dumped the ROM and decoded the [OpenSBI dynamic information fields](https://raw.githubusercontent.com/riscv-software-src/opensbi/v1.7/include/sbi/fw_dynamic.h) as eight-byte little-endian values. With $I$ denoting the address in `a2` and $j$ a zero-based field index, the address of field $j$ is $I+8j$. For $I$ equal to `0x1028` the first four fields were
+
+```text
+0x1028   magic       0x4942534F
+0x1030   version     2
+0x1038   next_addr   0x80200000
+0x1040   next_mode   1
+```
+
+The identifying value and version specify how to interpret the record. The next address agrees with our placement calculation. The mode value 1 denotes S-mode. The address of that field, `0x1040`, is 24 bytes beyond the beginning of the record. Mistaking the record itself for the next program would send execution into metadata.
+
+In [OpenSBI 1.7's mode-switch code](https://raw.githubusercontent.com/riscv-software-src/opensbi/v1.7/lib/sbi/sbi_hart.c), `sbi_hart_switch_mode` prepares the machine status register and places the next instruction address in `mepc`. The `MPP` field in `mstatus` selects the destination privilege level for the impending machine-mode return. In the ordinary nonvirtualized supervisor path the code clears `satp`, sets the argument registers and executes `mret`.
+
+The [RISC-V trap-return operation](https://docs.riscv.org/reference/isa/v20260120/priv/machine.html#otherpriv) uses the prepared state to select the privilege level and PC. The same mechanism that can resume interrupted code can enter a newly loaded program. There is no earlier Linux instruction to resume. Firmware has constructed the state for a first entry.
+
+An ordinary `jr` to the kernel address would change the PC while leaving the hart in M-mode. It could reach the same first instruction with the wrong privileges. This is one reason why a successful branch to an address is a weaker result than a successful boot handoff.
+
+For the [direct RISC-V Linux entry path](https://docs.kernel.org/arch/riscv/boot.html#pre-kernel-requirements-and-constraints) used here, the boot hart identifier belongs in `a0`, the device tree address belongs in `a1` and `satp` must be zero. In the processor trace the first Linux instruction had the following state.
+
+```text
+pc     0x80200000
+mode   S
+a0     0
+a1     0x8FE00000
+satp   0
+```
+
+The OpenSBI serial output had already reported its next address, argument and mode. The trace confirms that the processor actually reached that address with the expected state. The ROM argument `a2` had served its purpose. Linux did not need to receive that firmware record as its hardware description.
+
+## The first Linux bytes are executable header fields
+
+The first bytes of the selected kernel image were `4D 5A 6F 10 E0 0C`. The first two are the ASCII characters `M` and `Z`. A file inspection tool recognized a PE-compatible executable header. The CPU trace showed those very bytes executing as RISC-V code.
+
+<Figure
+  src="/images/os/boot/kernel.webp"
+  alt="Bytes 4D and 5A form the first two-byte instruction and spell MZ. The following four bytes are 6F 10 E0 0C."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 22.6</strong> The two brackets mark instruction boundaries at the kernel entry. A file parser recognizes a signature in the shaded bytes. The hart decodes a compressed instruction there.</>}
+/>
+
+The [entry code in Linux 6.8](https://raw.githubusercontent.com/torvalds/linux/v6.8/arch/riscv/kernel/head.S) deliberately uses this encoding when EFI support is enabled. It allows the file to satisfy the header format required for EFI while preserving a direct executable entry. The presence of the signature alone does not tell us that the machine used EFI services to boot.
+
+On a hart with compressed instructions enabled, the first parcel is `0x5A4D`. Its low two bits are `01`, selecting a 16-bit encoding in this example. It decodes as `c.li s4, -13`. The immediate has six bits. Bit 12 of the instruction supplies a high bit of one and bits 6 through 2 supply 19. Thus the unsigned pattern is $32+19=51$. Its signed value is $51-64=-13$. The instruction writes that value to register `s4` and advances two bytes.
+
+The next word, `0x0CE0106F`, encodes an unconditional jump with a displacement of 4,302 bytes. The [jump encoding](https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html#1-1-3-immediate-encoding-variants) places the displacement in separated fields. In this word, the part supplying bits 19 through 12 has value 1 and the part supplying bits 10 through 1 has value 103. The other displacement bits are zero. The resulting offset is
+
+$$
+d=1\cdot4096+103\cdot2=4302.
+$$
+
+Add that displacement to the address of the jump itself, two bytes beyond the kernel base $K$. The target is $K+2+4302=K+4304$. In hexadecimal that is `0x802010D0`, matching the decoded target in the trace. Adding the displacement to the start of the image would miss by two bytes. Assuming the first instruction occupied four bytes would also select the wrong instruction boundary.
+
+This jump bypasses the rest of the header and reaches the startup instructions. We can now distinguish three different addresses that are easy to conflate. The reset PC was `0x1000`. Linux received control at `0x80200000`. Its first internal jump selected `0x802010D0`. All three are valid answers to different questions about where execution began.
+
+## Establishing a stack and enabling address translation
+
+The processor enters Linux with `satp` equal to zero. The kernel must build enough state to run ordinary compiled code and eventually use virtual addresses. The initial difficulty is that the general memory allocator itself needs information about which memory exists, what is reserved and how the kernel can reach it.
+
+On the flat-image path, the [architecture startup assembly](https://raw.githubusercontent.com/torvalds/linux/v6.8/arch/riscv/kernel/head.S) masks supervisor interrupts, initializes architecture-specific state and clears the section used for zero-initialized data. It records the boot hart identifier, establishes a pointer to the initial task and chooses a stack from storage set aside in the kernel image. Early instructions can use registers and known storage addresses before they have a general allocator. The Ubuntu image makes this concrete. Its startup instructions form `0x82204000` in `sp`, then subtract 288 bytes, giving `0x82203EE0`. The next call can use the stack without first asking a general allocation service for storage.
+
+Linux prepares address translation in stages. The [early virtual memory code](https://raw.githubusercontent.com/torvalds/linux/v6.8/arch/riscv/mm/init.c) uses statically allocated page-table storage to create mappings for the kernel and a way to reach the device tree. Once Linux can inspect the memory description and account for reserved regions, it can allocate additional tables for a more complete mapping. The [Linux boot documentation](https://docs.kernel.org/arch/riscv/boot.html#virtual-mapping-installation) distinguishes the early tables from those created by `setup_vm_final`.
+
+A useful constraint on the transition follows from the return address in [Lesson 20](/os/function-calls-return-addresses-and-stack-frames/). Suppose the physical image base is $K$, the intended virtual base is $V$ and an instruction lies $r$ bytes into the image. The two numerical addresses for that instruction are $K+r$ and $V+r$. Their difference is independent of the instruction offset.
+
+$$
+\begin{aligned}
+\Delta&=(V+r)-(K+r)\\
+      &=V-K,\\
+(K+r)+\Delta&=V+r.
+\end{aligned}
+$$
+
+The relocation delta $\Delta$ is measured in bytes. For the jump target just calculated, $r=4304$. Its physical address is $K+4304$ and its corresponding virtual address would be $V+4304$. The same conversion applies to a return address inside the mapped portion of the image. The arithmetic assumes a constant displacement over that portion. We have not assumed a measured virtual base for this machine.
+
+The Linux routine `relocate_enable_mmu` computes a displacement from the virtual and physical kernel bases and adjusts the saved return link. It also prepares a supervisor trap-vector address for the transition, installs a temporary translation using a small set of page tables and switches to the early kernel tables. The assembly uses `sfence.vma` to synchronize address translation with page-table changes. When the return instruction runs, its target must be meaningful under the active translation.
+
+If the code adjusted only the stack pointer and left an old physical return address in `ra`, the subsequent return would treat that number as a virtual address. Without a suitable mapping the fetch could fault. With another valid mapping it could reach different code. The requirement is stronger than “the tables exist.” Every address still needed across the switch must resolve to the intended object when used.
+
+The source describes the startup mechanism. The trace at the image entry establishes the starting register values. The later serial messages show that this run reached kernel initialization and user execution. They do not measure the cycle cost of installing each page table.
+
+## Turning an archive in memory into PID 1
+
+The kernel can begin executing before it has mounted a disk filesystem. An **initramfs** is an archive whose files Linux can unpack into its initial root filesystem. In this experiment the archive contained a tiny statically linked program named `/init`. A second version added `/editor`, a stub program whose only visible action was to print a marker.
+
+<Figure
+  src="/images/os/boot/archives.webp"
+  alt="Two initial archives contain a dev directory and an init executable. Only the right archive includes a file named editor."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 22.7</strong> These are the entries supplied in the two external archives. The added executable lets us change application availability while keeping the firmware, kernel and first user program fixed.</>}
+/>
+
+First account for how the kernel can find the archive. In this [QEMU loading path](https://raw.githubusercontent.com/qemu/qemu/v8.2.2/hw/riscv/boot.c), the archive start $J$ is the kernel entry plus the smaller of half the RAM size and 128 MiB. All quantities inside the minimum are byte counts.
+
+$$
+J=K+\min(S/2,128\ \mathrm{MiB}).
+$$
+
+For $S=256$ MiB, half the memory is 128 MiB. Adding `0x08000000` to `0x80200000` gives `0x88200000`. With 512 MiB the cap still selects 128 MiB. This explains why the archive and kernel can stay in place while the device tree moves. In the first archive the difference between the recorded end `0x88200800` and start `0x88200000` was `0x800`, or 2,048 bytes. It matched the archive length on the host.
+
+Let $C$ be that archive length. A placement check for this layout requires the end of the effective kernel image to be at or below $J$, and the end of the archive to be at or below the tree. We also require the tree to fit below the end of RAM.
+
+$$
+\begin{aligned}
+K+L&\le J,\\
+J+C&\le T,\\
+T+B&\le E.
+\end{aligned}
+$$
+
+The first gap is `0x88200000 - 0x82798000 = 0x05A68000`, or 94,797,824 bytes. The first archive ends at `0x88200800`, well below `0x8FE00000`. The captured tree ends at `0x8FE0118B`, below `0x90000000`. These inequalities establish non-overlap for the listed objects at placement time. They do not certify every later memory allocation or firmware reservation.
+
+Linux [unpacks the archive into rootfs](https://docs.kernel.org/filesystems/ramfs-rootfs-initramfs.html). The [kernel initialization code](https://raw.githubusercontent.com/torvalds/linux/v6.8/init/main.c) creates the task that will become the first user process, with process identifier 1. With `rdinit=/init` in this experiment, the kernel checks for the initial program, then attempts to execute it. The kernel prints its message announcing the attempt **before** calling `kernel_execve`. Seeing that line proves the kernel reached the attempt. It cannot by itself prove that a user instruction executed.
+
+The test program makes a stronger observation. It calls `getpid` and prints `PID 1: /init OK` only if the result is one. It then requests `execve` on `/editor`. The [Linux system call numbers](https://raw.githubusercontent.com/torvalds/linux/v6.8/include/uapi/asm-generic/unistd.h) used here are 172 for `getpid`, 64 for `write` and 221 for `execve`. The program sends its messages to the serial console. The marker comes from the test program, so it distinguishes a successful user entry from the kernel's earlier announcement.
+
+## Locating a failure by the last confirmed operation
+
+The same absent editor window is consistent with failures at several different stages. The following runs used the same board configuration and varied which images or files were supplied. The console observations identify completed work. An absent line alone is weaker evidence because a misconfigured console can hide a running program.
+
+**A nonexistent kernel filename on the host.** Supplying a nonexistent path to QEMU's `-kernel` option caused QEMU to exit with status 1 and a file-loading error. The host could not create the requested boot configuration. The guest firmware did not get an opportunity to report this problem. This is a useful distinction when testing an emulator.
+
+**Firmware with no kernel supplied.** Omitting the kernel option altogether allowed the ROM and OpenSBI to run. In this direct-boot configuration, with no flash payload or disk, OpenSBI reported next address zero. There was no Linux banner during the six-second observation. The [board initialization code](https://raw.githubusercontent.com/qemu/qemu/v8.2.2/hw/riscv/virt.c) initializes the kernel entry to zero and replaces it when it loads a kernel. On a physical board a loader might instead try another boot device or enter a recovery interface. The observed zero is specific to this setup.
+
+**A bootloader that cannot find the operating system.** In another run I supplied the supervisor-mode U-Boot 2025.10 binary as the next stage in place of Linux. OpenSBI again reported `0x80200000` and S-mode. This time the serial output identified U-Boot. With no attached disk or network device, it attempted device discovery and stopped at its command prompt. This is a stronger counterexample to inferring success from a numerical address alone. The same entry address and privilege mode can start a different program.
+
+**Kernel present, no usable root filesystem.** Supplying the kernel without the external archive produced the Linux version line, followed later by a kernel panic reporting that the root filesystem could not be mounted. The machine had no attached disk. Here a valid kernel entry was already demonstrated. The next required resource is a usable filesystem containing a program that can run.
+
+**User program present, editor absent.** Adding the first archive allowed `/init` to print its PID check. It attempted to execute `/editor` and received the raw result $-2$, corresponding to [`ENOENT`](https://raw.githubusercontent.com/torvalds/linux/v6.8/include/uapi/asm-generic/errno-base.h). The error came from an application launch attempted by a running process. The preceding firmware and kernel steps had completed sufficiently to support that request.
+
+<Figure
+  src="/images/os/boot/result.webp"
+  alt="Both console excerpts begin with PID 1 reporting that init ran. The upper then reports ENOENT with result minus two. The lower reports EDITOR STUB READY."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 22.8</strong> These are redrawings of the two observed outputs. The first line is identical. Adding the executable changes which program produces the second line.</>}
+/>
+
+**User program and editor stub both present.** Adding the second executable produced the lower result. A successful [`execve`](https://man7.org/linux/man-pages/man2/execve.2.html) replaces the caller's program image. The original program's error path therefore did not run. The new image printed its own marker. This experiment kept PID 1 and replaced its program to isolate the transition. It did not start a graphical desktop or a full editor.
+
+On an arbitrary Linux installation, `ENOENT` can also mean that an interpreter required by an existing executable is missing. Here the first archive omitted the path, the added binary was statically linked and the control run reached its own marker. That combination supports the narrower conclusion that the missing file explained this particular failure.
+
+The complete trace started with four bytes at `0x1000` and ended with a user process requesting another executable by name. The first operation required an addressable instruction. The last required a running kernel, a process, a filesystem and an executable loader. The next lesson separates the responsibilities of that kernel from those of the editor, the desktop and the services that can start or stop while the kernel continues to run.
