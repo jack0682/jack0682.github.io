@@ -1,0 +1,323 @@
+---
+title: "The Kernel, the Desktop and the Editor"
+slug: the-kernel-the-desktop-and-the-editor
+lessonNumber: 23
+date: 2026-12-29
+summary: "Stop a Wayland compositor and follow the work that continues. Trace a document through an editor, a file service and the Linux kernel, then measure which threads receive CPU time while the display server is absent."
+---
+
+The **kernel** is the part of an operating system that controls access to shared resources and decides which runnable threads execute on each CPU. An **application** uses those resources to perform a task for a user. A **service** provides operations to other programs. On a Linux desktop, even the program that combines application windows into a display can run as a separate user-space process. We will use that separation to predict which computations, open files and connections survive when the display server exits.
+
+In [Lesson 22](/os/from-reset-to-the-first-linux-process/) the kernel had already started a user process when that process failed to launch an editor. Now assume the editor has started, a document is open and a calculation is running. In a controlled test I stopped the display server, replaced a file, measured two workers and started a new display server under the same name. The old file remained readable. The old display connection failed. Both workers received CPU time.
+
+These different outcomes follow from two questions about each operation. **Where is the state that the operation needs, and which component must still execute to produce its next result?** We will answer them with a four-byte file, a real Wayland protocol trace and a timing measurement on one logical CPU.
+
+## A single edit changes several kinds of state
+
+A **process** is a running program instance with resources such as an address space and a table of open descriptors. A **thread** is an execution within a process, with its own instruction position and register state. Threads in the same process ordinarily share its address space. Separate processes can communicate through kernel facilities and can explicitly arrange to share data. A desktop usually involves several such processes.
+
+Start with an ordinary local file named `note` containing the four ASCII bytes `72 61 69 6E`, which spell `rain`. Byte pairs here are hexadecimal. The editor reads them into a private buffer. It then appends `21`, the exclamation mark. Assume ordinary buffered editing with no automatic save and no shared writable mapping of the file. The editor now has five bytes. A new reader opening `note` still obtains four.
+
+<Figure
+  src="/images/os/kernel/note.webp"
+  alt="The editor window contains rain with an exclamation mark. The file named note contains rain without the mark."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 23.1</strong> The highlighted byte exists in the editor buffer. Displaying it and writing it to the named file are separate operations.</>}
+/>
+
+The editor's memory, the file and the window can all contain information about the document. Each supports a different operation.
+
+- Editor code determines which bytes to insert, which selection to replace and what undo should restore. Its internal data structures give those actions meaning.
+- A file manager can list `note`, select it or request a rename. A file-selection service can return a path or an already open file. The kernel's filesystem implementation resolves names and maintains the references used for actual file operations.
+- A graphical client produces pixels for a window. A **compositor** receives client updates and determines how surfaces contribute to the output. A desktop shell can provide the launcher, panels and window-switching interface. These roles can share a process or be split across processes.
+- The kernel scheduler selects runnable threads. That includes the editor's threads, the compositor's threads and any eligible background workers.
+
+The word “manages” needs a specific object. The editor manages its document even though the kernel manages the virtual memory in which the document resides. The compositor manages the arrangement of surfaces even though the kernel provides memory sharing, communication and device interfaces. Deciding how to arrange a window does not give the compositor the job of selecting every thread that runs.
+
+Here is a first testable distinction. If presentation stops after the edit, a surviving editor with the necessary file access can still save its five bytes. If the editor itself exits before saving and leaves no recovery copy, restarting the compositor cannot reconstruct the editor's lost undo history from the four-byte file.
+
+## File descriptors identify open objects through a kernel table
+
+The Linux [virtual filesystem, or VFS](https://docs.kernel.org/filesystems/vfs.html), provides a common interface to filesystem implementations. To follow a read, distinguish the name used for lookup, the file reached by that lookup and the state of a particular open operation.
+
+A **file descriptor** is a nonnegative integer indexing a descriptor table. The kernel uses the selected entry to reach an **open file description**, represented in Linux by a file structure. Among other information, this structure holds the current file offset and file status flags. A filesystem object can have multiple open descriptions. A single open description can also be referenced by several descriptors.
+
+For a concrete example, the test process opened `note` read-only and received descriptor 3. It used [`dup`](https://man7.org/linux/man-pages/man2/dup.2.html) to make descriptor 4 refer to the same open description. These numbers were assigned in this run. Another process can use the same numbers for entirely different files.
+
+Let $D(i)$ be the open description referenced by descriptor $i$ in our process, and let $o(F)$ be the current byte offset in description $F$. The initial state after duplication is
+
+$$
+\begin{aligned}
+D(3)&=D(4)=F,\\
+o(F)&=0.
+\end{aligned}
+$$
+
+An ordinary successful [`read`](https://man7.org/linux/man-pages/man2/read.2.html) from this regular file advances the shared offset by the number of bytes actually returned. Let $r_j$ be that number on the $j$th read, and let $o_j$ be the offset just after it. With $o_0$ the initial offset, no intervening seeks and no other users of the offset,
+
+$$
+o_j=o_{j-1}+r_j.
+$$
+
+The first read requests two bytes through descriptor 3 and receives `ra`. The offset becomes $0+2=2$. The next read requests one byte through descriptor 4. It begins at offset 2, returns `i` and leaves the offset at $2+1=3$. Querying the position through descriptor 3 now reports 3.
+
+<Figure
+  src="/images/os/kernel/read.webp"
+  alt="In rain, descriptor 3 reads r and a at offsets zero and one. Descriptor 4 then reads i at offset two. The n at offset three remains."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 23.2</strong> Two descriptor numbers refer to one position. The second read begins where the first ended because duplication retained the same open file description.</>}
+/>
+
+If the second descriptor had instead come from another successful [`open`](https://man7.org/linux/man-pages/man2/open.2.html) of the same regular file, its description would have had its own initial offset of zero. Its one-byte read would have returned `r`. The first description would still be at two. The files can contain identical bytes in both experiments. The difference is the number of separately maintained positions.
+
+A third design uses [`pread`](https://man7.org/linux/man-pages/man2/pread.2.html) on one open description. Each operation supplies an explicit byte offset and leaves the current offset unchanged. With the shared position at 3, a positional read of four bytes from zero returns `rain`. An ordinary read through either duplicate still begins at 3. This is useful when a preview must inspect the beginning of a document without disturbing another reader.
+
+## Why replacing a pathname leaves an old file readable
+
+A pathname is resolved when an operation requires lookup. An already open descriptor lets the kernel reach its file without repeating that lookup. These two operations can therefore select different files after a save.
+
+Let $L_t(n)$ denote the file reached by looking up name $n$ at time $t$ in a fixed directory. Let $A$ be the original file containing `rain` and $B$ a newly created temporary file containing `rain!`. Assume a single local filesystem, a successful replacement and no further changes to either file's contents. Denote by $t_0$ a moment before replacement and by $t_1$ a moment after it.
+
+$$
+\begin{aligned}
+L_{t_0}(\text{note})&=A,\\
+L_{t_1}(\text{note})&=B.
+\end{aligned}
+$$
+
+The editor writes the new data to the temporary file and requests a [rename over the destination](https://man7.org/linux/man-pages/man2/rename.2.html). Linux makes the replacement of the destination name atomic under these conditions. A lookup of the existing destination need not observe an interval in which the name is absent. A descriptor opened before the replacement retains its reference to the old file.
+
+<Figure
+  src="/images/os/kernel/replace.webp"
+  alt="The previously opened descriptor still reads the four bytes rain. Opening note after replacement reads five bytes ending in an exclamation mark."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 23.3</strong> The two ranges belong to different files. The old descriptor and a new lookup of the same pathname now have different contents to report.</>}
+/>
+
+In the measured run the process requested five bytes at offset zero on its old descriptor. It received only four because the old file ended there. The duplicate still read `n` at offset 3. A read through a fresh open of `note` returned the five-byte content. The old and new files had different inode numbers on the same filesystem. An **inode** is the filesystem object that records a file's identity and metadata within that filesystem.
+
+The old file had only one directory link before the replacement. Afterward its link count was zero, while the new file's count was one. Why could the old file still be read? The [lifetime rule for an unlinked file](https://man7.org/linux/man-pages/man2/unlink.2.html) preserves access through existing open descriptions. Removing the last name and dropping the last open reference are distinct events. Closing descriptor 3 alone would still leave descriptor 4 referring to the old description.
+
+**Changing the save method.** Suppose the editor modifies the original file in place while the reader holds it open. After the write has completed, a later positional read from the same file can see the changed content. An existing descriptor stabilizes the file it refers to across a rename. It does not freeze the file's bytes. The earlier example obtained stable old contents because nobody wrote to file $A$ after opening it.
+
+Replacement also has a different guarantee from persistence after a crash. The experiment tested name resolution while Linux continued running. A program concerned with persistence must check write and synchronization results and account for the directory update. The Linux [`fsync` documentation](https://man7.org/linux/man-pages/man2/fsync.2.html) distinguishes synchronizing a file from synchronizing its containing directory. No power-loss result follows from a successful readback in this test.
+
+## A file service can return bytes or transfer a reference
+
+A **service** is a program responsibility. It might run on behalf of a desktop session or serve multiple users. The kernel supplies mechanisms through which clients request work. A service chooses how to interpret those requests and what it returns. That choice determines whether the next operation depends on the service staying alive.
+
+Consider a helper that opens a fresh file containing `rain` and reads the first two bytes. The current offset is 2. A client wants the remaining bytes. We can implement two different interfaces using a local socket, a kernel-managed communication endpoint between processes.
+
+**Reply with data.** The helper reads the next byte `i` and sends it to the client. The client has a copy of that byte. If it needs `n` from the helper, it must make another request. Suppose it has neither a descriptor for the file nor an independent way to open it. Once the helper closes the connection, the received `i` remains usable, but the helper cannot answer the new request.
+
+**Transfer an open description.** Linux [UNIX-domain sockets](https://man7.org/linux/man-pages/man7/unix.7.html) support a control message called `SCM_RIGHTS`. Sending a descriptor this way installs a reference to the same open file description in the receiving process when the message is successfully received. The recipient gets a descriptor number in its own table. The original integer by itself would have no such effect.
+
+<Figure
+  src="/images/os/kernel/service.webp"
+  alt="The helper reads r and a. At the shared offset two, the receiving client reads i and n."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 23.4</strong> The shared offset reached two before the transfer. The client can continue reading after the helper has exited because its own descriptor retains the open description.</>}
+/>
+
+I ran the two cases with separate helper processes. In the transfer case the client received a descriptor, waited for the helper to exit and observed the end of the socket stream. The file offset was still 2. Reading two bytes through the received descriptor returned `in`. In the reply case the client received `i` and no descriptor. After the helper exited, a new send on the closed connection failed with `EPIPE`, the broken-pipe error.
+
+A simple count clarifies the tradeoff. Suppose a client needs $k$ additional chunks after selection, with $k\ge1$. Assume that a request-based design returns exactly one chunk per successful request and does no prefetching. The client needs $k$ service replies. With a descriptor transfer it needs one successful handoff followed by its own file operations. For $k=32$ the difference is 31 service replies. Both designs still have to obtain the requested bytes. The handoff does not remove the kernel from the read path.
+
+The two designs also allocate decision-making differently. A service that handles every request can decline later operations based on its current policy. A helper that has already passed a readable descriptor cannot withdraw the recipient's reference simply by closing its own copy. Which interface is appropriate depends on the access the client needs and the operations that must remain mediated.
+
+## From document bytes to a Wayland surface
+
+A graphical application has to turn document state into an image. In the [Wayland architecture](https://wayland.freedesktop.org/docs/html/ch03.html), clients normally render their own content. The compositor acts as the display server and combines client surfaces. On a physical Linux display it can use [kernel modesetting and display interfaces](https://docs.kernel.org/gpu/drm-kms.html) to arrange output. A headless compositor can perform protocol and composition work without driving a physical monitor.
+
+A **surface** is a protocol object that represents content the client wants the compositor to display. A **buffer** supplies the content. The editor can draw `rain!` into a buffer while its document model separately retains the text, cursor position and undo records. The buffer format need not encode any of those records. Two editors with different undo histories can produce identical pixels.
+
+For the following observations I used a private instance of Weston 13.0.0, the Wayland reference compositor, with its headless backend and software renderer. A standard `weston-simple-shm` test client created an actual surface. A separate test process held the example document, file descriptors and a display connection. The editor drawing in Figure 23.1 illustrates the document model. The running graphics client exercised the protocol independently of that model.
+
+The client trace showed a surface with object ID 3 and a shared-memory buffer with width 1024 pixels, height 640 pixels and a stride of 4096 bytes. The [shared-memory buffer request](https://wayland.freedesktop.org/docs/html/apa.html#protocol-spec-wl_shm_pool-request-create_buffer) specifies stride as the distance in bytes between the beginnings of successive rows. The observed [XRGB8888 format](https://wayland.freedesktop.org/docs/html/apa.html#protocol-spec-wl_shm-enum-format) uses four bytes per pixel.
+
+<Figure
+  src="/images/os/kernel/pixels.webp"
+  alt="A 1024 by 640 pixel buffer has a highlighted horizontal row with a stride of 4096 bytes."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 23.5</strong> The band represents one row enlarged for visibility. With four bytes per pixel this example has no padding between rows.</>}
+/>
+
+Let $W$ and $H$ be the width and height in pixels, $b$ the number of bytes per pixel and $S$ the row stride in bytes. Suppose the first pixel starts at offset zero. Number the columns $x$ from zero to $W-1$ and rows $y$ from zero to $H-1$. The byte offset of the start of a pixel is
+
+$$
+o(x,y)=yS+xb.
+$$
+
+Moving past $y$ complete rows costs $yS$ bytes and moving across $x$ pixels costs $xb$ more. The final pixel starts at $639\cdot4096+1023\cdot4=2{,}621{,}436$. Its four bytes end just before offset 2,621,440. This agrees with the shared-memory pool size recorded in the client trace.
+
+More generally, for $W,H>0$ and a stride of at least $Wb$ bytes, the smallest range covering every pixel has length
+
+$$
+L=(H-1)S+Wb.
+$$
+
+The first $H-1$ complete strides reach the final row. Only the actual pixel data of that final row must then fit. In the measured case $S=Wb=4096$, so $L=640\cdot4096=2{,}621{,}440$ bytes, or 2.5 MiB. If the stride were 4160 instead, the buffer would need $639\cdot64=40{,}896$ more bytes to cover the last pixel. Using just width times height times bytes per pixel would underallocate that second layout.
+
+The length $L$ answers which bytes contain pixels. The [libwayland 1.22 buffer creation check](https://raw.githubusercontent.com/wayland-mirror/wayland/1.22.0/src/wayland-shm.c) also requires the memory pool to cover the final row's padding. For a buffer starting at offset zero the required pool size is at least $HS$. At the hypothetical stride of 4160, the minimum is $640\cdot4160=2{,}662{,}400$ bytes. That is 40,960 bytes more than the measured pool. The 64-byte difference between the two increases is precisely the padding after the final pixel.
+
+The trace then showed the client attaching the buffer, reporting a changed region, requesting a frame callback and committing the surface. The [commit operation](https://wayland.freedesktop.org/docs/html/apa.html#protocol-spec-wl_surface-request-commit) applies pending surface state. A [buffer release event](https://wayland.freedesktop.org/docs/html/apa.html#protocol-spec-wl_buffer-event-release) tells the client that the compositor has finished using that buffer. A [frame callback](https://wayland.freedesktop.org/docs/html/apa.html#protocol-spec-wl_surface-request-frame) helps the client pace future drawing. None of these protocol events writes the editor's file or proves that the document has been saved.
+
+## Restarting the compositor under the same name
+
+A display connection has a lifetime of its own. A socket pathname lets a new client locate a server. After connecting, the client exchanges requests and events with a particular peer. Starting another server at the same path provides a destination for new connections. It does not attach an old connected socket to that new peer.
+
+I used a private runtime directory and the display name `os23`. The file test and the display probe ran in one process. Its display connection used descriptor 5, alongside file descriptors 3 and 4. A separate graphics client created its window on another connection. Only the private test compositor was stopped. The experiment did not stop a desktop login session or ask a session manager to terminate its applications.
+
+The order of operations matters.
+
+1. Start Weston A, establish a connection and complete a protocol round trip. The graphics client creates a surface, receives its configuration and commits a buffer.
+2. Stop Weston A and wait for the process to exit. Its socket pathname disappears. The graphics test client also exits. The separate test process retains its own memory and open file references.
+3. While the server is absent, perform the file replacement and run the two computations measured below. Both finish before the next server starts.
+4. Start Weston B using the same display name. Establish a fresh connection and create a new graphics client. Attempt a round trip through both the old and new connections.
+
+A [Wayland round trip](https://wayland.freedesktop.org/docs/html/apb.html) sends a synchronization request and waits for the server to process preceding requests and respond. A nonnegative result reports the number of dispatched events. A return value of $-1$ indicates failure. The following is the result of the display probe, with the descriptor numbers from that process.
+
+```text
+old fd  5    round trip failed
+             error 32 (EPIPE)
+new fd 11    round trip passed
+             error 0
+```
+
+The original connection remained unusable after the replacement server was accepting requests. The client library treats a nonzero display error as fatal for that display object. The observed `EPIPE` describes this run. The exact error and when a client notices a disconnection can depend on which operation encounters it first.
+
+Both graphics traces contained a `wl_surface` with ID 3. That repeated number is easy to misinterpret. Wayland uses [object identifiers in a connection's protocol state](https://wayland.freedesktop.org/docs/html/ch04.html). A request containing ID 3 must be interpreted in the context of the connection that carries it.
+
+<Figure
+  src="/images/os/kernel/reuse.webp"
+  alt="Weston A and Weston B each have a separate client surface numbered 3. The first surface is shaded."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 23.6</strong> The two graphics clients used different connections. Surface 3 in the second trace is a newly created object. The first client’s surface did not survive the restart.</>}
+/>
+
+A useful way to name a live protocol object is by the pair $(c,i)$, where $c$ identifies a particular connection and $i$ the currently allocated ID on it. With different connections $c_A$ and $c_B$, the two pairs $(c_A,3)$ and $(c_B,3)$ differ. An ID can also be reused after an object's lifetime ends on one connection, so a historical trace needs the creation and destruction events as well.
+
+The file and display results now have a common explanation. Replacing the path `note` left an open file description referring to a file whose bytes still existed. Replacing the display socket name left the old connection referring to a peer that had exited. The kernel could still report the connection's failure. It could not produce the missing compositor's protocol responses.
+
+A client designed for reconnection could retain its document model, establish another connection, discover the available interfaces and create new surfaces and buffers. The graphics client used here exited instead. Whether a particular desktop application survives the compositor's departure depends on its own error handling, toolkit and session policy. The kernel's continued operation does not promise that the desktop will look the same afterward.
+
+## Measuring CPU time with no display server
+
+The Linux [scheduler](https://man7.org/linux/man-pages/man7/sched.7.html) selects which runnable thread executes on a CPU. A **runnable** thread is able to execute when selected. A thread waiting for a required event can be blocked and temporarily ineligible to run. A compositor is itself scheduled when it has work to do. The kernel can continue selecting other eligible threads while no compositor exists.
+
+To test that statement, I started two single-threaded worker processes before stopping Weston A. They had no display connection and waited for a start signal on ordinary pipes. Each restricted its own [CPU affinity](https://man7.org/linux/man-pages/man2/sched_setaffinity.2.html) to the same allowed logical CPU. The parent waited for the compositor and the graphics client to exit, verified that the display endpoint was absent and then supplied a common future start time and deadline.
+
+Each worker accumulated successive integers, checking the deadline after every 10,000 additions. For a final iteration count $n$, the expected sum $S_n$ follows by adding the increasing sequence to a reversed copy. Each of the $n$ pairs then has value $n+1$. Dividing the result by two gives the sum of one copy.
+
+$$
+\begin{aligned}
+2S_n&=n(n+1),\\
+S_n&=\frac{n(n+1)}{2}.
+\end{aligned}
+$$
+
+Worker A finished 8,260,000 additions and returned 34,113,804,130,000. Worker B finished 9,490,000 additions and returned 45,030,054,745,000. Substituting each count in the formula reproduced its result. The completed arithmetic establishes that the processes made progress during the interval. To measure how much processing time they received, we need a clock with the appropriate meaning.
+
+Each worker sampled [monotonic time and process CPU time](https://docs.python.org/3/library/time.html) around its calculation. Monotonic elapsed time includes intervals when the worker was ready but another thread ran. The [process CPU clock](https://man7.org/linux/man-pages/man2/clock_gettime.2.html) accumulates execution time consumed by the process's threads. The single-threaded design avoids having several threads in one process add CPU time simultaneously on different CPUs.
+
+<Figure
+  src="/images/os/kernel/cpu.webp"
+  alt="Worker A accumulated 501.4 milliseconds of CPU time and worker B accumulated 499.4 milliseconds."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 23.7</strong> These are rounded process CPU times from one run. Both workers were restricted to the same logical CPU, and both completed before the replacement compositor started.</>}
+/>
+
+Let $s_i$ and $e_i$ be the actual start and end readings of the monotonic clock for worker $i$, where $i$ is A or B. Use a common elapsed interval $T$ extending from the earliest start to the latest end. Let $C_i$ be the difference between the two process CPU clock readings for that worker. Use the same time unit for every quantity.
+
+$$
+\begin{aligned}
+T &= \max(e_A,e_B)-\min(s_A,s_B),\\
+U &= \frac{C_A+C_B}{T}.
+\end{aligned}
+$$
+
+The two calculations overlap in wall time. Adding their elapsed durations would count that overlap twice. We can add their CPU times because both workers were confined to one logical CPU. The fraction $U$ estimates how much of that CPU's time the pair consumed over the common interval.
+
+In milliseconds the measured interval was 1,002.413896. Subtracting each worker's starting CPU clock reading from its ending reading gave 501.387729 ms for A and 499.392000 ms for B. The sum was 1,000.779729 ms. Rounding only at the end,
+
+$$
+U=\frac{1000.779729}{1002.413896}
+  \approx 0.99837.
+$$
+
+The residual was about 1.63 ms. It includes time outside the measured worker CPU totals and can reflect other activity and measurement boundaries. These measurements alone cannot identify a specific cause. The wall interval slightly exceeded the nominal second. Each worker checked its deadline only between batches. A batch in progress or a scheduling delay could carry a worker past the deadline. The recorded totals cannot separate those effects.
+
+We can also derive a bound independently of the measurements. Partition the interval at every change of which task is running on the selected CPU. Let $\Delta_j$ be the duration of interval $j$ and let $a_j$ and $b_j$ equal one if the corresponding worker runs in that interval and zero otherwise. Only one thread can occupy the logical CPU at a time. Thus $a_j+b_j\le1$. In an ideal accounting model,
+
+$$
+\begin{aligned}
+C_A+C_B
+ &=\sum_j(a_j+b_j)\Delta_j\\
+ &\le\sum_j\Delta_j=T.
+\end{aligned}
+$$
+
+The bound comes from the single-CPU restriction. With two available logical CPUs and one worker on each, the pair could accumulate nearly two seconds of CPU time during one second of elapsed time. The near-even division in this sample is an observation, not a guarantee of equal service in every interval. Nor do equal milliseconds guarantee equal counts of completed operations.
+
+### How the kernel can choose between runnable workers
+
+CPU time totals cannot reveal the exact sequence of scheduling decisions. We can still work through a separate example of the rule used for ordinary fair scheduling. The [Linux description of Earliest Eligible Virtual Deadline First](https://docs.kernel.org/scheduler/sched-eevdf.html) separates two decisions. First determine which scheduling entities are owed service. Among the eligible entities, favor the earliest virtual deadline. The deadlines are internal scheduling quantities, separate from the wall-clock stop time in our worker programs.
+
+Take a simplified run queue with three continuously runnable threads and no group hierarchy, migration or competing scheduling classes. A run queue holds scheduling information for work that can execute on a CPU. Let $v_i$ denote thread $i$'s virtual runtime in virtual milliseconds and $w_i$ its positive, dimensionless relative weight. Virtual runtime accounts for CPU service scaled by weight. Let $V$ denote the weighted mean and $\ell_i$ the service lag in the [fair scheduler's accounting model](https://raw.githubusercontent.com/torvalds/linux/v6.12/kernel/sched/fair.c). With the weights normalized to a common reference,
+
+$$
+\begin{aligned}
+\ell_i&=w_i(V-v_i),\\
+\sum_i\ell_i&=0,\\
+V&=\frac{\sum_i w_i v_i}{\sum_i w_i}.
+\end{aligned}
+$$
+
+The last equation follows by expanding the zero-sum condition, collecting $V$ and dividing by the sum of the weights. With equal weights of one and virtual runtimes 6, 9 and 12, the mean is $27/3=9$. The lags are 3, 0 and $-3$. The first two threads are eligible because their lags are nonnegative. Give those two threads virtual deadlines 14 and 11 respectively. The second has the earlier deadline, even though the first is owed more service. This example isolates the eligibility and deadline comparison. It omits implementation details such as retaining a currently running task for part of its slice.
+
+None of the inputs to that comparison is a window's pixel count. A desktop component might indirectly influence work by waking a client, changing its workload or requesting a policy change. Choosing which runnable thread gets the processor remains a kernel operation.
+
+## Runnable work and a blocked client behave differently
+
+The kernel can keep supplying CPU time to independent work while another program waits for a response. Consider a client that submits a request to a live but delayed service. It has no other work and waits in [`poll`](https://man7.org/linux/man-pages/man2/poll.2.html) on the connected descriptor. Assume no timeout, signal or other ready event during the interval of interest. The thread can sleep until the descriptor becomes ready. A separate worker needs no reply and remains runnable.
+
+<Figure
+  src="/images/os/kernel/blocking.webp"
+  alt="Across three illustrative intervals the client runs, waits and runs again. An independent worker runs in all three intervals."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 23.8</strong> This example assumes two available logical CPUs. The cells describe possible activity during successive intervals. They are not a measured schedule of the two workers in Figure 23.7.</>}
+/>
+
+Suppose the client executes for 2 ms, waits for 40 ms, then executes for 3 ms. Assume immediate dispatch when it becomes ready and no other delays. Its elapsed time is $2+40+3=45$ ms. Its CPU time is $2+3=5$ ms. Its CPU fraction is therefore $5/45=1/9$, about 11.1 percent of one logical CPU. Doubling the wait to 80 ms gives 85 ms elapsed and still 5 ms of CPU time. A faster CPU cannot by itself manufacture the missing reply.
+
+A disconnected client faces a different condition. With a stream socket the kernel can report a hangup, an error or the end of the stream after queued bytes are consumed. That event can wake the client. The program may exit, show an error through another channel or attempt to reconnect. Continued waiting, a failed operation and process termination are distinct observations.
+
+A dependency can also appear indirectly. Suppose a computation sends each result through a bounded [pipe](https://man7.org/linux/man-pages/man7/pipe.7.html) to a display process. As long as a reader remains open but stops draining the pipe, a blocking writer can eventually sleep when the pipe fills. If all read ends close, the writer can receive `SIGPIPE` or an `EPIPE` error. A calculation that never calls Wayland can therefore stop making progress because of its output path.
+
+The two workers in the experiment wrote only a readiness message and a final result, with a parent process available to read them. No per-iteration output depended on the compositor. That detail is part of the experiment's claim. Connecting every iteration to a graphical consumer would change the conditions under which the workers remain runnable.
+
+## What a desktop restart can restore
+
+A desktop shell, a compositor and a background service can all be user-space programs. Their failure boundaries depend on how they are packaged and which resources remain accessible. A system can put the shell and compositor in separate processes or combine their roles. Restarting a panel alone can leave client connections intact. Restarting their display server can end those connections. A session manager can also stop related processes together.
+
+A service manager can implement a policy such as [restarting a failed service](https://www.freedesktop.org/software/systemd/man/latest/systemd.service.html). The policy decides whether and when to launch another instance. The kernel still schedules the manager and the replacement process. A restart can make a socket name available again without reestablishing requests, object IDs or private state from the previous instance.
+
+For the document example, consider three recovery requirements. Each depends on different state.
+
+**Recover the saved bytes.** A new process with access to `note` can open the current file and obtain `rain!` after replacement. If the replacement never happened, the same operation obtains `rain`. The compositor is irrelevant to this distinction.
+
+**Recover the editing session.** The editor must retain or reconstruct the unsaved text, selection and any undo history that the user expects. A fresh read of `note` supplies only the named file's contents. Even if those bytes happen to match the visible text, they need not identify the most recent undo operation.
+
+**Recover the window.** A surviving editor needs a working display connection and valid objects on that connection. It must submit a new representation of the document. A replacement server can display the same pixels even though the connection and object identities have changed.
+
+The measured result was narrower than a claim about restarting an entire desktop session. On Linux 7.0.0-44-generic, the isolated Weston instance exited, the original graphics client exited, a separate process continued using its open files, and both CPU workers completed. The old display connection failed even after a new one succeeded. No physical monitor, login manager or desktop-wide restart was involved.
+
+The unifying distinction is between a program's responsibility and the mechanisms that let it carry out that responsibility. The editor decides which version of a document to save. A service may decide what to offer a client. The compositor decides how windows contribute to a display. The kernel maintains shared resources, enforces access rules and selects runnable threads. The next lesson examines how a processor distinguishes the instructions ordinary programs may execute from operations reserved for privileged software.
