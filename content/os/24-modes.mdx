@@ -1,0 +1,299 @@
+---
+title: "User Mode, Kernel Mode and Linux Credentials"
+slug: user-mode-kernel-mode-and-linux-credentials
+lessonNumber: 24
+date: 2026-12-30
+summary: "Trace the same four-byte file read as UID 0 and UID 1000. Separate CPU privilege from file permissions, examine a device register page and explain a page fault that occurs inside a successful read."
+---
+
+A **processor privilege mode** is hardware state that determines which instructions and memory accesses the processor permits. **Credentials** are software-maintained facts about a task, such as its user IDs, groups and capabilities, that the operating system uses to make access decisions. We will separate these two kinds of authority by following the same program through two file reads, first as an administrator and then as an ordinary user.
+
+The same program made two passes in one Linux guest. In both passes the application executed in user mode and Linux handled the read in supervisor mode. Yet the two identities received different answers when opening a second file. The difference is visible in a processor trace, a pair of file permission fields and four bytes of application memory.
+
+## Two independent questions about one instruction
+
+In [Lesson 23](/os/the-kernel-the-desktop-and-the-editor/) the editor, display server and kernel each had different responsibilities. Consider an editor opening a document. Its code chooses the pathname and allocates a buffer. Kernel code evaluates the request using the calling task's credentials and the state of the filesystem. The processor must separately decide whether each instruction in either program may execute in its current mode.
+
+Use the 64-bit RISC-V Linux configuration from [Lesson 22](/os/from-reset-to-the-first-linux-process/). A hardware thread, called a hart, has a current privilege mode. On this machine [the RISC-V privilege levels](https://docs.riscv.org/reference/isa/v20260120/priv/priv-intro.html#privilege-levels) include user mode (U), supervisor mode (S) and machine mode (M). Linux runs the applications in U-mode and its kernel in S-mode. OpenSBI firmware uses M-mode. The term **kernel mode** in this lesson refers to the mode used by this Linux kernel. There is a more privileged firmware layer on the same machine.
+
+A **user ID**, or UID, is an integer in the operating system's account model. Linux maintains several IDs for a task. We begin with its effective UID, the identity reported by `geteuid`. The first part of our test program runs with effective UID 0, commonly called root. The second runs with effective UID 1000. Both use the same instruction bytes to invoke the same file read.
+
+<Figure
+  src="/images/os/modes/modes.webp"
+  alt="For UID 0 and UID 1000 the processor executes a user instruction, enters supervisor mode and returns to user mode."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 24.1</strong> Each row shows a successful request. The shaded interval belongs to the kernel in both rows. The labels indicate execution modes and do not measure elapsed time.</>}
+/>
+
+One way to avoid confusing the two decisions is to record a pair $(m,c)$. Here $m$ is the hart's current mode and $c$ is the relevant credential state of the calling task. For a simple synchronous read that leaves credentials unchanged, the observed sequence is
+
+$$
+(\mathrm{U},c),\quad
+(\mathrm{S},c),\quad
+(\mathrm{U},c).
+$$
+
+The first transition changes the code that executes and the processor's authority. It does not change the application into the root account. Conversely, the program can request a change of credentials. Once that operation has completed, the program can be back in U-mode with different credentials. In our experiment the first user instruction after `setresuid` returned and the instruction before the next file request both belonged to the same user program.
+
+This distinction also explains why a system call need not cause a switch to another process. The same task can execute user instructions, enter kernel code and resume its own instruction stream. Scheduling another task is a separate decision, as we saw in [Lesson 21](/os/resuming-a-suspended-computation/).
+
+## How the processor recognizes a privileged operation
+
+Some instructions access processor state that ordinary applications cannot change directly. RISC-V uses **control and status registers** (CSRs) for operations such as configuring trap handling and supervising memory access. A CSR has a numeric address in a register address space. This address is distinct from a byte address used by a load or store.
+
+The [RISC-V CSR address convention](https://docs.riscv.org/reference/isa/v20260120/priv/priv-csrs.html#1-1-1-csr-address-mapping-conventions) uses a twelve-bit field, giving $2^{12}=4096$ possible encodings. Only some of these addresses identify implemented registers. The high bits describe the access class. Bits 11 and 10 distinguish read-only encodings from read/write encodings. Bits 9 and 8 indicate the privilege class.
+
+Consider `sstatus`, the supervisor status register, at CSR address `0x100`. Write $a$ for the unsigned twelve-bit address. Let $r$ denote the top two bits and $p$ the next two bits, each interpreted as an unsigned integer. Dividing by a power of two and rounding down discards the lower bits. Taking a remainder modulo four keeps only two bits.
+
+$$
+\begin{aligned}
+r&=\lfloor a/2^{10}\rfloor,\\
+p&=\lfloor a/2^8\rfloor\bmod4.
+\end{aligned}
+$$
+
+For $a=256$ we get $r=0$ and $p=1$. The high four bits are therefore `0001`, grouped as `00` and `01`.
+
+<Figure
+  src="/images/os/modes/csr.webp"
+  alt="The high four bits of CSR address 0x100 at positions 11 through 8 are 0, 0, 0, 1. The final pair identifies the supervisor class."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 24.2</strong> The first pair places the register in a read/write class. The shaded pair identifies the required privilege. Individual fields can still have additional restrictions.</>}
+/>
+
+In the ordinary execution environment considered here, U-mode code attempting a direct CSR read of `sstatus` encounters an illegal-instruction exception. S-mode code can read it. Even a read can require privilege. Changing the task's UID from 1000 to zero leaves the instruction encoding and current execution mode unchanged, so the hardware decision is the same.
+
+The calculation classifies this register. It is not a complete access algorithm for every CSR. The architecture also specifies unimplemented addresses, restrictions on particular operations, read-only fields and additional rules for virtualization. For example, a register in a read/write class can contain bits whose values software cannot freely select. The [supervisor status specification](https://docs.riscv.org/reference/isa/v20260120/priv/supervisor.html#sstatus) defines what the individual fields mean.
+
+There is a second way to reach a restricted operation. An ordinary store instruction can target a device register if address translation and the platform's device mapping allow it. Looking only at the instruction name cannot settle that case.
+
+## Why device access depends on the mapping
+
+A **memory-mapped device** responds to accesses in an assigned physical address range. Its hardware can interpret a write as a command. A device driver is software that understands the device's register layout, the permitted access widths and the order in which operations must occur. Linux provides [device I/O interfaces](https://docs.kernel.org/driver-api/device-io.html) for this work.
+
+Use a hypothetical controller to isolate the role of address translation. Suppose it has one four-byte level setting at offsets 8 through 11 and one four-byte reset command at offsets 12 through 15. Both lie in the first 4 KiB page of the device region. Assume that this region begins on a page boundary and that the device provides no separate register-level permission checks.
+
+<Figure
+  src="/images/os/modes/device.webp"
+  alt="A four-byte level register at offsets 8 through 11 and a four-byte reset register at 12 through 15 occupy the same device page."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 24.3</strong> The editor needs a change to Level. The shaded Reset register belongs to the same page even though it controls a different operation. This is a constructed device layout.</>}
+/>
+
+Let $B=4096$ bytes be the page size. For a nonnegative byte offset $x$ from the aligned start, the relative page number $q$ and offset $o$ within it are
+
+$$
+\begin{aligned}
+q&=\lfloor x/B\rfloor,\\
+o&=x-qB.
+\end{aligned}
+$$
+
+For $x=8$ the pair is $(0,8)$. For $x=12$ it is $(0,12)$. Both accesses consult the same page permission bits. For this calculation hold the other hardware restrictions fixed. A writable user mapping of that entire page would permit both stores at the page level. Withholding write permission would prevent both. The page entry cannot express the desired rule “set the level but never issue a reset.”
+
+Suppose instead that a driver exposes an operation accepting a requested level from 0 through 100. The application passes 60. The driver can verify the caller's access to the device, validate the range, coordinate with other users of the controller and issue the appropriate hardware write. A request for 101 can be rejected before any device write. The application can receive this service while the device page remains inaccessible to its own instructions.
+
+There is a genuine design choice here. A device designed for direct access might put the level setting on one page and the reset command on a separate page. The kernel could then make only the first page writable by the client. This would separate the two register addresses, but the page permissions still could not restrict the numeric level to 100. The device would need to enforce that limit itself or software would need to mediate the update.
+
+Linux's [Userspace I/O framework](https://docs.kernel.org/driver-api/uio-howto.html) provides a concrete example of drivers that deliberately make selected device memory available to a user program. A permitted mapping can let user-mode instructions interact directly with hardware. It does not give those instructions supervisor privilege. The example also explains why blanket rules about all device accesses taking the same path fail.
+
+## Changing the user ID changes a file decision
+
+To isolate a software access decision, I booted a single-hart RISC-V guest with QEMU 8.2.2, OpenSBI 1.7 and Ubuntu Linux 6.8.0-31-generic. The guest used a small initial filesystem, no attached disk and no network device. A statically linked test program ran as its first user process. It used the same code twice inside that guest. The desktop and account settings of the host were unchanged.
+
+Two ordinary files in the initial filesystem belonged to UID 0. Both contained the four ASCII bytes of `rain`. The permission fields differed. The leading zero in the following mode numbers indicates octal notation, in which each digit represents three bits.
+
+<Figure
+  src="/images/os/modes/files.webp"
+  alt="Two files contain the same text rain. The root-owned file /private has mode 0400 and /public has mode 0444."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 24.4</strong> The highlighted digits control the ordinary owner, group and other permission classes. Identical contents do not imply identical access decisions.</>}
+/>
+
+Linux stores [credentials](https://docs.kernel.org/security/credentials.html) for the task and ownership information for the file. For ordinary [pathname permission checks](https://man7.org/linux/man-pages/man7/path_resolution.7.html) Linux uses the filesystem UID, which normally follows the effective UID. Groups, capabilities, access control lists and other security policies can also affect a decision. We can account for these two files with a smaller model because the group and other bits agree for each file, directory traversal was allowed, and the owner already had read permission.
+
+Let $m$ be the low nine permission bits interpreted as an unsigned integer. Number the classes $j=0$ for other, $j=1$ for group and $j=2$ for owner. Each class occupies three consecutive bits, with read, write and execute contributing four, two and one respectively. Extract the selected digit $d_j$ and its read bit $b_j$ as follows.
+
+$$
+\begin{aligned}
+d_j&=\lfloor m/8^j\rfloor\bmod8,\\
+b_j&=\lfloor d_j/4\rfloor.
+\end{aligned}
+$$
+
+Dividing by $8^j$ drops the lower classes. The remainder keeps one octal digit. Since that digit lies between zero and seven, division by four followed by rounding down gives exactly zero or one. The [Linux 6.8 generic permission code](https://raw.githubusercontent.com/torvalds/linux/v6.8/fs/namei.c) performs the corresponding selection with bit operations and includes additional checks beyond this model.
+
+For `0400` the numeric value is $4\cdot8^2=256$. The owner digit is four and both remaining digits are zero. For `0444` the value is $256+32+4=292$ and all three digits are four. A nonowner receives the same answer whether or not it matches the file's group. The owner can read both files by the ordinary mode bits alone.
+
+The program first verified that `geteuid` returned zero. It opened `/private` for reading, closed it, opened `/public` and read four bytes. It closed the public file and used [`setresuid`](https://man7.org/linux/man-pages/man2/setresuid.2.html) to set its real, effective and saved user IDs to 1000. It checked the return code and verified the new effective UID. It then attempted fresh opens of both paths.
+
+```text
+Effective UID    /private    /public
+0                opened      rain
+1000             -13         rain
+```
+
+The table summarizes the guest's checks. The second attempt to open `/private` returned the raw Linux error $-13$, corresponding to [`EACCES`](https://man7.org/linux/man-pages/man2/open.2.html). The application was using the raw system call interface, so it inspected the negative result directly. Both reads of `/public` succeeded.
+
+The comparison shows why the UID mattered for these requests. It does not establish that every UID 0 process can open every file. Linux divides many administrative privileges into [capabilities](https://man7.org/linux/man-pages/man7/capabilities.7.html), and their effective set can change when user IDs change. This experiment varied the guest's credentials as a whole. It did not isolate every credential field. Neither successful access required overriding an owner permission bit.
+
+## Entering the kernel for the same four-byte read
+
+Both passes reached exactly the same `ecall` instruction for the public file. Before executing it, the program prepared a file descriptor, a destination address, a byte count and a request number. A file descriptor identifies an entry in the caller's open-file table, as described in [Lesson 23](/os/the-kernel-the-desktop-and-the-editor/). The descriptor was 3 on both passes because the previous files had been closed and the number was reused.
+
+<Figure
+  src="/images/os/modes/args.webp"
+  alt="At entry to the public file read, a0 holds descriptor 3, a1 holds buffer address 0x11160, a2 holds byte count 4 and a7 holds request number 63."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 24.5</strong> The shaded number identifies read in the Linux RISC-V system call interface. The processor reports the same kind of environment call for many different request numbers.</>}
+/>
+
+The [Linux system call definitions](https://raw.githubusercontent.com/torvalds/linux/v6.8/include/uapi/asm-generic/unistd.h) assign 63 to `read` on this target. The guest's destination address was `0x11160` and the request size was four bytes. The relevant instructions from the base test binary, with register aliases, were
+
+```text
+0x10054  addi a2, zero, 4
+0x10058  addi a7, zero, 63
+0x1005C  ecall
+0x10060  addi t0, zero, 4
+```
+
+**Hardware entry.** A [user-mode environment call](https://docs.riscv.org/reference/isa/v20260120/priv/machine.html#2-1-3-1-environment-call-and-breakpoint) raises a synchronous exception. The instruction itself does not open the file or copy any bytes. In this machine the exception is delegated to supervisor mode. Unlike an ordinary jump, which would leave the current mode unchanged, this trap enters S-mode at a location selected by privileged configuration. The processor records the address of the `ecall` itself in [`sepc`](https://docs.riscv.org/reference/isa/v20260120/priv/supervisor.html#11-1-1-7-supervisor-exception-program-counter-sepc-register), identifies the cause in [`scause`](https://docs.riscv.org/reference/isa/v20260120/priv/supervisor.html#scause) and selects the supervisor handler using `stvec`.
+
+In the trace the cause was 8, the code for an environment call from U-mode. The request number was 63. Those numbers answer different questions. The hardware supplies 8 to explain why control changed. Linux reads 63 from the saved `a7` to decide which service to perform. Asking for the effective UID uses request number 175 but produces the same user environment-call cause.
+
+**Software entry.** The [RISC-V Linux entry assembly](https://raw.githubusercontent.com/torvalds/linux/v6.8/arch/riscv/kernel/entry.S) preserves the registers and sets up a kernel stack for the user-originated trap. The [user environment-call handler](https://raw.githubusercontent.com/torvalds/linux/v6.8/arch/riscv/kernel/traps.c) reads the saved request number and advances the saved instruction address. For the successful reads here there is no system call restart. The return position is
+
+$$
+P_{\rm resume}=P_{\rm ecall}+4.
+$$
+
+The quantities are byte addresses. The instruction occupies four bytes. Adding four to `0x1005C` gives `0x10060`, or $65{,}628+4=65{,}632$ in decimal. Reusing the original position would issue the request again. Advancing past the following instruction as well would skip part of the application's result check.
+
+**Dispatch and return.** Linux uses its [system call dispatch code](https://raw.githubusercontent.com/torvalds/linux/v6.8/arch/riscv/include/asm/syscall.h) to call the selected handler. The [file read implementation](https://raw.githubusercontent.com/torvalds/linux/v6.8/fs/read_write.c) resolves the descriptor, checks that the file permits reading, checks the user address range and invokes the file's read operation. The result goes back through saved `a0`. The return path restores register state and uses [`sret`](https://docs.riscv.org/reference/isa/v20260120/priv/machine.html#otherpriv) to resume the application with user privilege. The user code again executes its own instructions, this time with 4 in `a0`, the number of bytes actually returned.
+
+Entering the kernel did not promise a successful request. Opening the restricted file also entered the kernel on both passes. Supervisor code was responsible for enforcing the denial as well as permitting the successful operations.
+
+## Supervisor access to a user buffer is conditional
+
+The read asks the kernel to place data into memory belonging to the calling process. Linux has to distinguish an acceptable destination supplied by the program from memory that the program has no right to modify. A processor feature also lets the kernel restrict when its own ordinary loads and stores can touch user pages.
+
+A **page-table entry** describes a translation and its permissions. For this discussion let $u$, $r$, $w$ and $x$ be the user, read, write and execute bits of a valid leaf entry. Each has value zero or one. The letter $u$ here describes the page. The current CPU mode is a separate input. Assume active page translation, no additional virtualization layer, ordinary aligned accesses, all other checks satisfied, and the option to treat execute-only mappings as readable disabled.
+
+For a U-mode data load the relevant permission condition is $u\land r$. For a U-mode data store it is $u\land w$. The symbol $\land$ means that both conditions must hold. Changing the calling task's UID while keeping the mode and page entry fixed leaves these expressions unchanged.
+
+Supervisor accesses introduce a control bit called **SUM**, short for Supervisor User Memory access. Write $s$ for its value. The [supervisor status rules](https://docs.riscv.org/reference/isa/v20260120/priv/supervisor.html#sstatus) permit S-mode data access to user pages only when SUM is enabled. Even then, the underlying operation must be permitted. Use $\lor$ for logical OR and $\neg$ for negation. For an S-mode data store the relevant condition is
+
+$$
+w\land(\neg u\lor s).
+$$
+
+If $u=0$, the page is supervisor-only and the expression reduces to $w$. If $u=1$, the expression reduces to $w\land s$. Setting $s=1$ cannot make a read-only page writable. For an instruction fetch in S-mode the corresponding condition is $x\land\neg u$. SUM never provides permission to execute instructions from a user page.
+
+<Figure
+  src="/images/os/modes/flags.webp"
+  alt="On a readable executable user page, user mode can read and fetch, supervisor mode with SUM zero can do neither, and supervisor mode with SUM one can read but cannot fetch."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 24.6</strong> This comparison uses a user page with read and execute permission. The shaded cell is the only change caused by enabling SUM. The file-read destination below is a separate writable data page.</>}
+/>
+
+Consider a user page containing machine instructions, with $u=r=x=1$ and $w=0$. The application can read and execute it. With SUM clear, S-mode code can do neither through this user mapping. With SUM set, the kernel can read its bytes as data. A supervisor instruction fetch still fails. The rule prevents a supervisor jump into a user mapping from simply running those instructions with supervisor authority.
+
+In the actual read, the requested destination is a writable user buffer. The [Linux RISC-V user-memory helpers](https://raw.githubusercontent.com/torvalds/linux/v6.8/arch/riscv/include/asm/uaccess.h) include operations for enabling and disabling supervisor access while transferring data. The entry assembly clears SUM when saving the incoming context. These mechanisms allow a restricted region of kernel execution to access user data. They do not make an arbitrary pointer supplied by an application trustworthy. The requested length, address range, mapping state and direction of transfer still matter.
+
+## Four bytes can cross more than one protection boundary
+
+A read of four bytes is small enough to calculate every address. The base test passed `0x11160`, which is 69,984 in decimal. Let $a$ be the first byte address, $n$ a positive byte count and $B$ the page size in bytes. Assume the entire range fits in the address space without wrapping. The final byte is at $a+n-1$, while the first byte after the range is at $a+n$.
+
+<Figure
+  src="/images/os/modes/bytes.webp"
+  alt="Addresses 0x11160 through 0x11163 contain hexadecimal 72 61 69 6E, spelling rain."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 24.7</strong> The four bytes begin at offset 352 in a 4096-byte page. After checking the return count, the program loads all four bytes as one little-endian word.</>}
+/>
+
+With 4 KiB pages, the first virtual page number is $\lfloor69{,}984/4096\rfloor=17$. Its base is $17\cdot4096=69{,}632$. The first offset is 352 and the last is $352+4-1=355$. Thus one page supplies the entire destination range.
+
+The program verifies the contents as well as the return count. The hexadecimal bytes `72 61 69 6E` have decimal values 114, 97, 105 and 110. In little-endian order the first byte has weight one and each successively higher byte has 256 times the previous weight. The resulting word $V$ is
+
+$$
+\begin{aligned}
+V&=114+97\cdot256\\
+ &\quad+105\cdot256^2\\
+ &\quad+110\cdot256^3\\
+ &=1{,}852{,}399{,}986.
+\end{aligned}
+$$
+
+This is `0x6E696172`. The guest checked the return value before comparing the word. A [successful read can return fewer bytes than requested](https://man7.org/linux/man-pages/man2/read.2.html). If only two bytes had arrived, a four-byte comparison could accidentally include two bytes left over from an earlier operation.
+
+To change the protection problem without changing the byte count, move the start to the last two bytes of a page. For general $a$ and $n$, the number of pages $P$ touched by the requested interval is the last page number minus the first, plus one.
+
+$$
+P=
+\left\lfloor\frac{a+n-1}{B}\right\rfloor
+-\left\lfloor\frac{a}{B}\right\rfloor+1.
+$$
+
+For $a=73{,}726$, the page offset is 4094. A four-byte transfer needs addresses 73,726 and 73,727 on page 17 and addresses 73,728 and 73,729 on page 18. Thus $P=18-17+1=2$. Reducing the length to two makes the last byte 73,727 and the count one again. The subtraction of one in the numerator distinguishes a range ending at a boundary from one extending across it.
+
+If page 18 cannot accept a write, the first two accessible bytes are insufficient to establish that all four bytes can be delivered. The interface and implementation determine how partial progress and errors are reported. The range arithmetic alone cannot predict the return value. For $n=0$ the requested interval contains no bytes, so we define its page count to be zero separately.
+
+## A page fault inside a successful kernel operation
+
+Being authorized to read the file and having a fully established destination mapping are different conditions. The first read in the experiment demonstrated this distinction. The test program reserved its output buffer in zero-initialized storage and had not written to that buffer before asking Linux to fill it.
+
+I captured the processor mode at selected instruction blocks and the exception trace. The first read began with the user environment call at `0x1005C`. A second synchronous exception occurred during kernel execution. The reported cause was 15, a store or atomic-operation page fault, with the fault address `0x11160`. That was the beginning of the requested buffer. The user program still resumed at `0x10060` with four valid bytes.
+
+<Figure
+  src="/images/os/modes/fault.webp"
+  alt="The first read includes an environment call, a page fault and a return. The next read includes an environment call and a return."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 24.8</strong> The shaded event occurred during the first transfer into the buffer. The rows select relevant events and omit unrelated interrupts. Both requests returned four bytes.</>}
+/>
+
+To distinguish the two exceptions, inspect the **previous privilege** field `SPP`. When a trap enters S-mode, the hardware records whether it came from U-mode or S-mode. The [supervisor status register](https://docs.riscv.org/reference/isa/v20260120/priv/supervisor.html#sstatus) exposes this field at bit 8. A zero means the interrupted execution was in U-mode. A one means it was in S-mode. On `sret` that bit selects the destination mode. An inner return can therefore resume the interrupted kernel operation in S-mode, while the outer return ultimately resumes the application in U-mode.
+
+The QEMU register dump included the machine status value, whose relevant supervisor fields are also visible through `sstatus`. Let $z$ be the unsigned status word read at trap entry and let $b_j(z)$ denote its bit at zero-based position $j$. Discarding the lower $j$ bits and taking the remainder modulo two extracts the bit.
+
+$$
+b_j(z)=\lfloor z/2^j\rfloor\bmod2.
+$$
+
+At entry from the user request the low status bits were `0x040A0`. The mask for bit 8 is `0x100`, and that bit was clear. At entry for the nested page fault the low bits were `0x401A0`. Bit 8 was set, as was bit 18, the `0x40000` mask for SUM. Thus the fault arose from S-mode while supervisor access to user memory was enabled. The trace is a concrete counterexample to the claim that enabling SUM guarantees the store will succeed.
+
+The nested trap also changes the meaning of `sepc`. At the first entry it identifies the application's `ecall`. At the second entry it identifies the kernel instruction that encountered the fault. Linux has already saved the user state in a separate register frame. When the kernel resolves a recoverable fault and continues the operation, that outer frame still identifies where user execution should resume. Reading a hardware cause register much later can describe a more recent exception. The time at which we sample the register matters. In this trace the first return to user code still showed cause 15, while the second showed cause 8. Both had the same resumed PC and the same successful read result. A cause register records trap information, not the return code for the application's request.
+
+**Controlling for the change of UID.** The first read ran as UID 0 and the next as UID 1000. They also differed in whether the page had previously received a write. Those observations alone cannot establish why the fault disappeared. I built two additional binaries to separate the effects. Their executable code differed in a single four-byte instruction immediately before preparing the read count and request number.
+
+```text
+Control    addi zero, zero, 0
+Variant    sb   zero, 0(a1)
+```
+
+The control performs no data access. The variant writes one zero byte at the buffer address in U-mode. The extra instruction moved the read site in both binaries to `0x10060` and the buffer to `0x11168`. I compared the two matched layouts. The guest, test files and order of the UID change were otherwise the same.
+
+In the control run the first read again produced a store page fault at the buffer address during kernel execution. In the variant the store page fault occurred at the preceding user instruction at `0x10054`. Neither subsequent read produced another store page fault at that address. Both still returned `rain`. Moving the first write moved the fault across the privilege boundary without changing the user's identity at that point.
+
+This supports a first-write explanation for this mapping. It does not identify every internal memory-management decision, and a page fault need not involve disk I/O. In particular the guest used an in-memory initial filesystem. A failed permission check on `/private` and a handled page fault during `/public` access are different events, even though both can be described informally as an access problem.
+
+## What the observations establish
+
+The guest contained a small purpose-built program, not a graphical editor. Its two passes exercised the same file operations an editor might request. The program verified its effective UID, checked the private file's open result, compared the public read count and bytes, and reported success only if those checks passed. I compared those reports with the RISC-V exception sequence, the entry register values and the instructions at which the program resumed. The kernel source links refer to upstream Linux 6.8. The executing binary was Ubuntu's build of that series.
+
+The evidence supports three different predictions.
+
+- Change the file's read bits while keeping the instruction stream and mode fixed. Linux can change its authorization decision without the application ever executing its own instructions in S-mode.
+- Change the kind of memory access while keeping the credentials fixed. A permitted data read and a forbidden instruction fetch can refer to the same page. The processor consults the access type, page permissions and mode.
+- Change the state of the destination page while keeping the file and caller fixed. A kernel operation can encounter an extra fault and still deliver the same four bytes. Counting mode transitions alone does not tell us whether the request succeeded.
+
+The experiment compares the exact operations above. It does not test physical device writes, measure the latency of a privilege transition or claim that all operating systems use the same mode names. The device example follows from the chosen layout and page-granularity constraint. The guest trace establishes the file and buffer behavior of one Linux configuration.
+
+A request can therefore enter the kernel correctly, pass a user-memory check and still fail to open a file. The next lesson follows how Linux identifies the requested service and distinguishes two failures an editor needs to report differently, a missing pathname and a path the caller lacks permission to open.
