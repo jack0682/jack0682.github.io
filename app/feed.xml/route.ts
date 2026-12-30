@@ -25,6 +25,7 @@ interface FeedEntry {
   id: string;
   title: string;
   link: string;
+  koreanLink?: string;
   updated: string;
   summary: string;
 }
@@ -38,7 +39,9 @@ function buildAtomFeed(entries: FeedEntry[]): string {
       (e) => `  <entry>
     <id>${esc(e.id)}</id>
     <title>${esc(e.title)}</title>
-    <link href="${esc(e.link)}" rel="alternate" />
+    <link href="${esc(e.link)}" rel="alternate" hreflang="en" />${e.koreanLink
+      ? `\n    <link href="${esc(e.koreanLink)}" rel="alternate" hreflang="ko" />`
+      : ""}
     <updated>${e.updated}</updated>
     <author><name>Jaehong Oh</name></author>
     <summary>${esc(e.summary)}</summary>
@@ -49,7 +52,7 @@ function buildAtomFeed(entries: FeedEntry[]): string {
   return `<?xml version="1.0" encoding="utf-8"?>
 <feed xmlns="http://www.w3.org/2005/Atom" xml:lang="en">
   <title>Jaehong Oh</title>
-  <subtitle>ULR research documents, papers, notes, and journal entries</subtitle>
+  <subtitle>OS Foundations, ULR research documents, papers, and journal entries</subtitle>
   <link href="${BASE}/" rel="alternate" />
   <link href="${BASE}/feed.xml" rel="self" />
   <id>${BASE}/</id>
@@ -76,11 +79,12 @@ export function GET() {
       summary: paperPublicSummary(p).slice(0, 280),
     }));
 
-  // Recent writing (ULR programme docs + journal + posts)
+  // Keep the same canonical entries as the homepage.
   const writing: FeedEntry[] = recentWriting.map((w) => ({
     id: `${BASE}${w.permalink}`,
-    title: w.title,
+    title: w.kind === "os" ? `${w.series} — ${w.title}` : w.title,
     link: `${BASE}${w.permalink}`,
+    koreanLink: w.kind === "os" && w.koreanLink ? `${BASE}${w.koreanLink}` : undefined,
     updated: toRFC3339(w.date),
     summary:
       w.kind === "journal" && w.track === "perception"

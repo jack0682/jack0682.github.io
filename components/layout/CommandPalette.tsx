@@ -89,22 +89,23 @@ export function CommandPalette({ items }: { items: SearchItem[] }) {
     };
   }, [items, open, searchRuntime]);
 
+  const allItems = searchRuntime?.items ?? items;
   const itemsById = useMemo(
-    () => new Map(items.map((it) => [it.id, it])),
-    [items],
+    () => new Map(allItems.map((it) => [it.id, it])),
+    [allItems],
   );
 
   // Available kind filters, in a stable order.
   const kinds = useMemo(() => {
-    const order: SearchItem["kind"][] = ["ulr", "note", "paper", "journal", "track"];
-    const present = new Set(items.map((i) => i.kind));
+    const order: SearchItem["kind"][] = ["ulr", "note", "paper", "journal", "os", "track"];
+    const present = new Set(allItems.map((i) => i.kind));
     return order.filter((k) => present.has(k));
-  }, [items]);
+  }, [allItems]);
 
   // Grouped browse view (empty query), respecting the kind filter.
   const groups = useMemo(() => {
     const map = new Map<string, SearchItem[]>();
-    for (const it of items) {
+    for (const it of allItems) {
       if (kind && it.kind !== kind) continue;
       const bucket = map.get(it.group) ?? [];
       bucket.push(it);
@@ -114,7 +115,7 @@ export function CommandPalette({ items }: { items: SearchItem[] }) {
       const rankDelta = browseGroupRank(groupA, entriesA) - browseGroupRank(groupB, entriesB);
       return rankDelta || groupA.localeCompare(groupB);
     });
-  }, [items, kind]);
+  }, [allItems, kind]);
 
   // Ranked search view (non-empty query). MiniSearch returns best-first.
   const ranked = useMemo<RankedMatch[]>(() => {
@@ -194,7 +195,7 @@ export function CommandPalette({ items }: { items: SearchItem[] }) {
                   autoFocus
                   value={query}
                   onValueChange={setQuery}
-                  placeholder="Search research docs, notes, papers, journal…"
+                  placeholder="Search research, notes, papers, journal, OS lessons…"
                   className={cn(
                     "flex-1 bg-transparent text-base outline-none",
                     "placeholder:text-[var(--color-subtle)]",
@@ -329,6 +330,7 @@ type SearchableDoc = {
 };
 
 type SearchRuntime = {
+  items: SearchItem[];
   miniSearch: MiniSearch<SearchableDoc>;
   bodyIndex: Record<string, string>;
 };
@@ -341,6 +343,7 @@ const BROWSE_KIND_RANK: Record<SearchItem["kind"], number> = {
   paper: 2,
   journal: 3,
   note: 4,
+  os: 5,
 };
 
 function browseGroupRank(group: string, entries: SearchItem[]) {
@@ -358,10 +361,13 @@ function loadSearchRuntime(items: SearchItem[]): Promise<SearchRuntime> {
   searchRuntimePromise = Promise.all([
     import("minisearch"),
     import("../../.velite/body-index.json"),
+    import("../../.velite/os-search-ko.json"),
   ])
-    .then(([miniSearchModule, bodyIndexModule]) => {
+    .then(([miniSearchModule, bodyIndexModule, koreanModule]) => {
       const MiniSearchConstructor = miniSearchModule.default;
-      const bodyIndex = bodyIndexModule.default as Record<string, string>;
+      const korean = koreanModule.default;
+      const allItems = [...items, ...(korean.items as SearchItem[])];
+      const bodyIndex: Record<string, string> = { ...bodyIndexModule.default, ...korean.bodies };
       const miniSearch = new MiniSearchConstructor<SearchableDoc>({
         idField: "id",
         fields: ["title", "keywords", "summary", "body"],
@@ -374,7 +380,7 @@ function loadSearchRuntime(items: SearchItem[]): Promise<SearchRuntime> {
         },
       });
       miniSearch.addAll(
-        items.map((item) => ({
+        allItems.map((item) => ({
           id: item.id,
           title: item.title,
           keywords: item.keywords.join(" "),
@@ -382,7 +388,7 @@ function loadSearchRuntime(items: SearchItem[]): Promise<SearchRuntime> {
           body: bodyIndex[item.id] ?? "",
         })),
       );
-      return { miniSearch, bodyIndex };
+      return { items: allItems, miniSearch, bodyIndex };
     })
     .catch((error) => {
       searchRuntimePromise = null;
@@ -455,11 +461,12 @@ const KIND_TAB_LABEL: Record<SearchItem["kind"], string> = {
   note: "Notes",
   paper: "Papers",
   journal: "Journal",
+  os: "OS",
   track: "Tracks",
 };
 
 function KindBadge({ kind }: { kind: SearchItem["kind"] }) {
-  const label = { ulr: "ULR", note: "note", paper: "paper", journal: "journal", track: "track" }[kind];
+  const label = { ulr: "ULR", note: "note", paper: "paper", journal: "journal", track: "track", os: "OS" }[kind];
   return (
     <span className="shrink-0 font-mono text-[9px] uppercase tracking-[0.2em] text-[var(--color-accent)]">
       {label}

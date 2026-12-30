@@ -216,11 +216,11 @@ export default function Home() {
         ) : (
           <ul className="divide-y divide-[var(--color-rule)]">
             {recent.map((item) => (
-              <li key={item.permalink}>
+              <li key={item.permalink} className="py-5 md:py-6">
                 <Link
                   href={item.permalink}
                   data-track={item.kind === "ulr" ? "ulr" : undefined}
-                  className="group grid items-baseline gap-2 py-5 md:grid-cols-[6rem_1fr] md:gap-6 md:py-6"
+                  className="group grid items-baseline gap-2 md:grid-cols-[6rem_1fr] md:gap-6"
                 >
                   <time
                     dateTime={toIsoDate(item.date)}
@@ -229,6 +229,11 @@ export default function Home() {
                     {toIsoDate(item.date)}
                   </time>
                   <div>
+                    {item.kind === "os" && (
+                      <p className="mb-1 font-mono text-xs text-[var(--color-muted)]">
+                        {item.series}
+                      </p>
+                    )}
                     <h3 className="font-display text-lg leading-snug tracking-tight text-[var(--color-ink)] transition-colors group-hover:text-[var(--color-accent)] md:text-xl">
                       {item.title}
                     </h3>
@@ -239,6 +244,15 @@ export default function Home() {
                     )}
                   </div>
                 </Link>
+                {item.kind === "os" && item.koreanLink && (
+                  <Link
+                    href={item.koreanLink}
+                    hrefLang="ko"
+                    className="mt-2 inline-block text-sm text-[var(--color-accent)] hover:underline md:ml-30"
+                  >
+                    Read in Korean →
+                  </Link>
+                )}
               </li>
             ))}
           </ul>

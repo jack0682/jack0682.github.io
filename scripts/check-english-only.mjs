@@ -101,8 +101,10 @@ for (const path of sourceFiles) {
   const file = relative(root, path).replaceAll("\\", "/");
   const korean = file === "app/os/[[...slug]]/page.tsx" ||
     file === "app/os/LanguageSwitch.tsx" ||
+    file === "content/os/ko/search.json" ||
     /^content\/os\/ko\/[^/]+\.mdx$/.test(file) ||
-    file === ".velite/osLessonsKo.json" || file.startsWith("out/os/ko/");
+    file === ".velite/osLessonsKo.json" || file === ".velite/os-search-ko.json" ||
+    file.startsWith("out/os/ko/");
   const englishOS = !korean && file.startsWith("out/os/");
   const lines = readFileSync(path, "utf8").split(/\r?\n/);
   lines.forEach((line, index) => {

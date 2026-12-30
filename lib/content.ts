@@ -11,6 +11,7 @@ import idIndexJson from "../.velite/id-index.json";
 import glossaryJson from "../.velite/glossary.json";
 import equationsJson from "../.velite/equations.json";
 import { paperPublicSummary } from "@/lib/publication-status";
+import { lessons, koreanLessons } from "@/app/os/lessons";
 
 /* Body texts are intentionally NOT imported here.
    They are loaded directly by `components/layout/CommandPalette.tsx`
@@ -145,8 +146,21 @@ export const ulrAllDocs = published(_ulrDocs).sort(
   (a, b) => a.order - b.order || a.slug.localeCompare(b.slug),
 );
 
-/** Recent items across journal + posts for the homepage feed. */
+/** One entry per lesson, with translations linked from the original.
+ * Reverse course order so the highest lesson number wins same-day ties. */
+const koreanLinks = new Map(koreanLessons.map((l) => [l.slug, l.permalink]));
 export const recentWriting = [
+  ...[...lessons].reverse().map((lesson) => ({
+    kind: "os" as const,
+    title: lesson.title,
+    series: lesson.lessonNumber
+      ? `OS Foundations · Lesson ${lesson.lessonNumber}`
+      : "OS Foundations · Previous edition",
+    date: lesson.date,
+    permalink: lesson.permalink,
+    koreanLink: koreanLinks.get(lesson.slug),
+    summary: lesson.summary,
+  })),
   ...ulrAllDocs.map((d) => ({
     kind: "ulr" as const,
     title: d.title,
@@ -178,11 +192,9 @@ export const recentWriting = [
    ────────────────────────────────────────────────────────────── */
 
 export type SearchItem = {
-  /** Stable per-item key. Format: `kind:slug`. CommandPalette uses
-   *  the suffix after `:` to look up body text from its own bundled
-   *  body-index.json. */
+  /** Stable body-index key. Translations have a distinct prefix. */
   id: string;
-  kind: "ulr" | "note" | "paper" | "journal" | "track";
+  kind: "ulr" | "note" | "paper" | "journal" | "track" | "os";
   title: string;
   summary?: string;
   permalink: string;
@@ -190,77 +202,9 @@ export type SearchItem = {
   group: string;
   /** Keywords for fuzzy search on top of title. */
   keywords: string[];
-  /** Slug used by CommandPalette to look up body text in its own
-   *  client-side body index. Empty string for non-body items
-   *  (research tracks). */
+  /** Used for bookmarks. Empty for research tracks. */
   slug: string;
 };
-
-/** Flat search index consumed by the ⌘K command palette. Slim by
- *  design — full body text is bundled into the palette's own client
- *  chunk, not into the per-page RSC payload. */
-export const searchIndex: SearchItem[] = [
-  ...allNotes.map((n) => ({
-    id: `note:${n.slug}`,
-    kind: "note" as const,
-    title: n.title,
-    summary: n.summary,
-    permalink: n.permalink,
-    group: n.part === 0 ? "Part 0 · SCC archive" : `Part ${n.part}${n.section ? ` · ${n.section}` : ""}`,
-    keywords: [...n.tags, n.kind ?? "", n.track ?? "", ...(n.part === 0 ? ["historical", "archive"] : [])].filter(Boolean),
-    slug: n.slug,
-  })),
-  ...onnAllDocs.map((d) => ({
-    id: `onn:${d.slug}`,
-    kind: "note" as const,
-    title: d.title,
-    summary: d.summary,
-    permalink: d.permalink,
-    group: `ONN · archive${d.section ? ` · ${d.section}` : ""}`,
-    keywords: [...d.tags, d.kind ?? "", "onn", "historical", "archive"].filter(Boolean),
-    slug: d.slug,
-  })),
-  ...ulrAllDocs.map((d) => ({
-    id: `ulr:${d.slug}`,
-    kind: "ulr" as const,
-    title: d.title,
-    summary: d.summary ?? d.description,
-    permalink: d.permalink,
-    group: `ULR · ${d.section ?? d.kind}`,
-    keywords: [...d.tags, d.kind, d.status, d.canon ?? "", "ulr"].filter(Boolean),
-    slug: d.slug,
-  })),
-  ...papers.map((p) => ({
-    id: `paper:${p.slug}`,
-    kind: "paper" as const,
-    title: p.title,
-    summary: paperPublicSummary(p).slice(0, 160),
-    permalink: p.permalink,
-    group: `Papers · ${p.status}${p.claimStatus !== "current" ? ` · ${p.claimStatus}` : ""}`,
-    keywords: [...p.tags, p.track ?? "", p.venue ?? ""].filter(Boolean),
-    slug: p.slug,
-  })),
-  ...journalEntries.map((e) => ({
-    id: `journal:${e.slug}`,
-    kind: "journal" as const,
-    title: e.title,
-    summary: e.summary,
-    permalink: e.permalink,
-    group: `Journal · ${e.date.slice(0, 7)}${e.track === "perception" ? " · SCC archive" : e.track === "onn" ? " · ONN archive" : ""}`,
-    keywords: [...e.tags, e.track ?? "", ...(["perception", "onn"].includes(e.track ?? "") ? ["historical", "archive"] : [])].filter(Boolean),
-    slug: e.slug,
-  })),
-  ...researchTracks.map((t) => ({
-    id: `track:${t.slug}`,
-    kind: "track" as const,
-    title: t.title,
-    summary: t.statusSummary ?? t.summary,
-    permalink: t.permalink,
-    group: `Research · ${t.statusLabel ?? t.status}`,
-    keywords: [t.track],
-    slug: "",
-  })),
-];
 
 /* ──────────────────────────────────────────────────────────────
    Slug-uniqueness assertion across keyable collections.

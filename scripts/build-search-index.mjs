@@ -142,7 +142,6 @@ const bodyIndex = {};
 /** id-index.json: kind → id → [{ slug, permalink, snippet }] */
 const idIndex = Object.fromEntries(ID_PATTERNS.map((p) => [p.kind, {}]));
 
-let kept = 0;
 let skipped = 0;
 let totalIds = 0;
 
@@ -193,8 +192,6 @@ for (const c of collections) {
         totalIds++;
       }
     }
-
-    kept++;
   }
 }
 
@@ -416,6 +413,40 @@ const byDateDesc = (a, b) =>
   Date.parse(b.date) - Date.parse(a.date) || String(b.date).localeCompare(String(a.date));
 const compact = (values) => values.filter(Boolean);
 
+// Lessons share slugs across languages. Index each edition separately and
+// keep the course out of the research-only equation and formal ID indexes.
+function indexLessons(collection, prefix, bodies) {
+  const lessons = loadVeliteCollection(collection)
+    .filter(isPublished)
+    .sort((a, b) => byDateDesc(a, b) || (b.lessonNumber ?? 0) - (a.lessonNumber ?? 0));
+  const ko = prefix === "os/ko";
+  const directory = resolve(root, "content", prefix);
+  const translation = ko ? JSON.parse(readFileSync(join(directory, "search.json"), "utf8")) : null;
+  const source = new Map();
+  for (const name of readdirSync(directory)) {
+    if (!name.endsWith(".mdx")) continue;
+    const raw = readFileSync(join(directory, name), "utf8");
+    const { data, body } = parseFrontmatter(raw);
+    if (data.draft !== "true") source.set(data.slug, body);
+  }
+  return lessons.map(({ slug, title, summary, permalink, lessonNumber }) => {
+    const id = `${prefix}:${slug}`;
+    if (!source.has(slug)) throw new Error(`Missing lesson source for ${permalink}`);
+    bodies[id] = stripBody(source.get(slug));
+    const group = ko ? "OS Foundations · Korean" : "OS Foundations";
+    return {
+      id, kind: "os", slug, permalink, summary,
+      title: lessonNumber ? `${lessonNumber}${translation?.lessonSuffix ?? "."} ${title}` : title,
+      group: lessonNumber ? group : `${group} · Archive`,
+      keywords: [
+        "OS Foundations", "Operating Systems", ko ? "Korean" : "English",
+        lessonNumber ? `Lesson ${lessonNumber}` : "Previous edition",
+        ...(translation?.keywords ?? []),
+      ],
+    };
+  });
+}
+
 function buildSearchMeta() {
   const notes = loadVeliteCollection("notes").filter(isPublished);
   const onnDocs = loadVeliteCollection("onnDocs")
@@ -434,6 +465,7 @@ function buildSearchMeta() {
   );
 
   return [
+    ...indexLessons("osLessons", "os", bodyIndex),
     ...notes.map((note) => ({
       id: `note:${note.slug}`,
       kind: "note",
@@ -503,6 +535,9 @@ function buildSearchMeta() {
 }
 
 const searchMeta = buildSearchMeta();
+// Load translated titles and text only when the palette opens.
+const koreanBodies = {};
+const koreanItems = indexLessons("osLessonsKo", "os/ko", koreanBodies);
 
 const searchMetaOut = resolve(root, ".velite/search-meta.json");
 const bodyOut = resolve(root, ".velite/body-index.json");
@@ -511,6 +546,9 @@ const glossaryOut = resolve(root, ".velite/glossary.json");
 const equationsOut = resolve(root, ".velite/equations.json");
 mkdirSync(dirname(bodyOut), { recursive: true });
 writeFileSync(searchMetaOut, JSON.stringify(searchMeta));
+writeFileSync(resolve(root, ".velite/os-search-ko.json"), JSON.stringify({
+  items: koreanItems, bodies: koreanBodies,
+}));
 writeFileSync(bodyOut, JSON.stringify(bodyIndex));
 writeFileSync(idOut, JSON.stringify(idIndex));
 writeFileSync(glossaryOut, JSON.stringify(glossary));
@@ -520,10 +558,10 @@ const idCounts = Object.entries(idIndex)
   .map(([kind, ids]) => `${kind}=${Object.keys(ids).length}`)
   .join(" · ");
 console.log(
-  `[search-index] indexed ${kept} docs · skipped ${skipped} · ${
-    Object.values(bodyIndex).reduce((s, v) => s + v.length, 0)
-  } body chars · search metadata: ${searchMeta.length} entries / ${
-    Buffer.byteLength(JSON.stringify(searchMeta))
+  `[search-index] indexed ${Object.keys(bodyIndex).length + koreanItems.length} docs · skipped ${skipped} · ${
+    [...Object.values(bodyIndex), ...Object.values(koreanBodies)].reduce((s, v) => s + v.length, 0)
+  } body chars · search metadata: ${searchMeta.length + koreanItems.length} entries / ${
+    Buffer.byteLength(JSON.stringify([...searchMeta, ...koreanItems]))
   } bytes · ids: ${idCounts} (${totalIds} occurrences) · glossary: ${
     Object.keys(glossary).length
   } entries · equations: ${equations.length}`,
