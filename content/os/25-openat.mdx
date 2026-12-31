@@ -1,0 +1,278 @@
+---
+title: "Opening a File with openat"
+slug: opening-a-file-with-openat
+lessonNumber: 25
+date: 2026-12-31
+summary: "Follow an editor's open request from RISC-V registers to the Linux descriptor table. See why one missing name returns two errors and why access denied can leave the file's existence unknown."
+---
+
+A **system call** is a request that a running program makes through a processor-defined entry into the kernel, using an interface defined by the operating system. An editor uses the Linux `openat` system call to turn a pathname and a requested access mode into a file descriptor. We will follow that request through the kernel and determine what the editor can safely tell the user when it fails.
+
+The file named `gone` was absent throughout our experiment. Three attempts to open it returned `ENOENT`, `EMFILE` and `ENOENT`, in that order. The pathname, directory and user stayed the same. One change to the set of available descriptor numbers explains the different answers.
+
+## What the editor asks the kernel to do
+
+In [Lesson 24](/os/user-mode-kernel-mode-and-linux-credentials/) the processor entered supervisor mode for both a successful request and a denied one. The next question is how the kernel decides which operation to attempt and which object the program means. Start with a directory named `/desk`. The editor already has descriptor 3 open on that directory. The user selects the name `plan`.
+
+```c
+int fd = openat(3, "plan",
+                O_RDONLY);
+```
+
+The first argument supplies a starting directory. The second names a path relative to it. The third requests read-only access. The editor is trying to open an existing file and has supplied no creation flag. For this call the C interface needs no fourth argument. If the call succeeds, `fd` is a nonnegative integer. The editor still needs a separate operation to read the text.
+
+I used the same arrangement in a small program running on 64-bit RISC-V Linux. It ran with effective UID 1000. The files and directories in the example belonged to UID 0. Both `/desk/plan` and `/desk/lock` contained exactly the four bytes `rain`. The directory `/desk` had mode `0755`. The two regular files had different permissions.
+
+<Figure
+  src="/images/os/openat/desk.webp"
+  alt="Two files named /desk/plan and /desk/lock both contain rain. Their modes are 0444 and 0400."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 25.1</strong> Both files exist. The first grants read access to all three permission classes. The second grants it only to the owner.</>}
+/>
+
+The [`openat` interface](https://man7.org/linux/man-pages/man2/open.2.html) also permits an absolute path. A leading slash makes lookup start at the process's root and the directory argument is ignored. For a relative path the special value `AT_FDCWD` selects the current working directory. A directory descriptor instead lets the editor retain the starting directory even if another part of the program changes the working directory.
+
+For example, suppose the working directory is `/tmp` and both directories contain a name `plan`. With `AT_FDCWD` the request selects `/tmp/plan`. With 3 it selects the entry in the directory already open on 3. That directory reference remains usable if the directory is renamed. It does not guarantee that the entry named `plan` inside it stays the same.
+
+## From a pathname in memory to a trap
+
+A pathname crosses the interface as an address. On this machine `a1` is a 64-bit register. For the request to open `plan` it contains `0x10400`, the address of the first byte of a NUL-terminated string. The kernel needs the bytes at that address to learn the name.
+
+<Figure
+  src="/images/os/openat/name.webp"
+  alt="The letters p, l, a, n and a NUL terminator occupy bytes 70 6C 61 6E 00."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 25.2</strong> The pathname has four content bytes. The kernel also needs to encounter the shaded zero to know where the name ends.</>}
+/>
+
+Let $b$ be the string's first byte address and $n$ its length in bytes before NUL. The terminator lives at $b+n$. Using an exclusive upper endpoint, the full input spans
+
+$$
+[b,\ b+n+1).
+$$
+
+Here $n=4$, so the last byte needed is at `0x10404`. A caller that supplies four readable name bytes ending at the last byte of a page may still fail if the terminator lies on an inaccessible next page. Linux can report `EFAULT` for an inaccessible user address. A valid pointer to a string and a valid path through the filesystem are separate requirements.
+
+The [RISC-V Linux system call convention](https://man7.org/linux/man-pages/man2/syscall.2.html) places the request number in `a7` and the first arguments in `a0` onward. The [Linux number table](https://raw.githubusercontent.com/torvalds/linux/v6.8/include/uapi/asm-generic/unistd.h) assigns 56 to `openat`. In the guest I used the following routine at `0x10200`. Its caller placed the directory descriptor in `s0` and the pathname pointer in `a1`.
+
+```text
+open_rel:
+    addi a0, s0, 0
+    addi a2, zero, 0
+    addi a3, zero, 0
+    addi a7, zero, 56
+    ecall
+    jalr zero, 0(ra)
+```
+
+The three additions with a zero source set `a2`, `a3` and `a7`. The [read-only access mode](https://raw.githubusercontent.com/torvalds/linux/v6.8/include/uapi/asm-generic/fcntl.h) is encoded as zero. The raw interface has a register position for the file creation mode. I cleared it even though these flags do not request creation. The zeros therefore have different roles.
+
+<Figure
+  src="/images/os/openat/args.webp"
+  alt="Registers a0, a1, a2, a3 and a7 contain 3, 0x10400, 0, 0 and 56."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 25.3</strong> The shaded number selects openat. The two values on the left identify a directory reference and a string in the caller’s address space.</>}
+/>
+
+At `0x10210` the [environment call](https://docs.riscv.org/reference/isa/v20260120/priv/machine.html#2-1-3-1-environment-call-and-breakpoint) raises a synchronous exception. As in [Lesson 24](/os/user-mode-kernel-mode-and-linux-credentials/), the processor reports cause 8 for an environment call from user mode. The [Linux RISC-V handler](https://raw.githubusercontent.com/torvalds/linux/v6.8/arch/riscv/kernel/traps.c) obtains 56 from the saved `a7`, advances the saved PC by four bytes and then saves the original `a0` for argument handling. The [dispatch code](https://raw.githubusercontent.com/torvalds/linux/v6.8/arch/riscv/include/asm/syscall.h) invokes the selected function and records its result in the saved `a0`.
+
+There are two returns to keep apart. Returning from the kernel resumes user code at `0x10214` for these completed calls. The instruction there is an ordinary function return using `ra`. It takes the result back to the part of the editor that requested the open. The hardware cause, the service number and the operation's return value occupy three distinct places.
+
+## What the kernel must establish before success
+
+A successful open must give the caller a usable reference to a file. Linux needs a kernel copy of the name, a free descriptor number and a successful open of the selected object. Their order matters when more than one of those steps could fail. We will use the [Linux 6.8 open implementation](https://raw.githubusercontent.com/torvalds/linux/v6.8/fs/open.c) as a concrete implementation of the interface.
+
+The `openat` entry builds an internal request and reaches a helper named `do_sys_openat2`. The helper name reflects implementation sharing. The program asked for `openat` throughout. In this path the kernel performs four operations.
+
+1. **Interpret the flags.** Linux builds an internal description of the access and lookup requirements. Read-only mode means the caller needs read access to the ordinary file.
+2. **Copy the pathname.** The [name-handling code](https://raw.githubusercontent.com/torvalds/linux/v6.8/fs/namei.c) obtains a kernel-owned string with `getname`. A later change to the user's byte array cannot change that completed copy. It can still be the case that the directory entry changes during lookup.
+3. **Reserve a number.** The [descriptor allocator](https://raw.githubusercontent.com/torvalds/linux/v6.8/fs/file.c) selects an unused slot under the process limit. Reservation prevents another allocation in the same table from taking that number while the open is in progress.
+4. **Resolve and install.** The kernel calls `do_filp_open`. If successful, `fd_install` places the file reference in the reserved slot. On failure, `put_unused_fd` releases the reservation and the caller receives an error.
+
+The distinction between reservation and installation is essential. During a slow lookup the number can already be unavailable for another open even though the caller has received no usable descriptor. In the single-threaded runs below each request finished before the next began. We can therefore compare the stable states immediately before and after each call.
+
+This ordering is a property of the cited code path. The interface documents possible failures. It does not promise every implementation will choose the same error whenever multiple conditions are wrong.
+
+## Walking a path and checking permissions
+
+A pathname is a sequence of names separated by slashes. To look up a name inside a directory, the caller needs **search permission** on that directory. For a directory this is the execute bit of the applicable permission class. Read permission on the directory is a different operation's requirement, used for listing entries. Read permission on the final regular file is a third decision.
+
+Consider a path with $k$ components under the starting directory. For this model assume a stable tree of directories and regular files, no symbolic links, no creation and no intervening mount changes. Let $D_0$ be the starting directory and index the components by $i$, starting at 1. Write $n_i$ for the name at that step. Let $D_i$ denote the object found after that step. To advance, Linux must be able to search $D_{i-1}$ and find an entry named $n_i$. For $i<k$ the result must itself be a directory.
+
+The invariant is that after each successful intermediate step the current directory is the object reached by the prefix already processed. The empty prefix starts at `/desk`. Looking up `blind` there selects `/desk/blind`. Only after that selection can the kernel determine whether this caller can search inside `blind`. The [Linux pathname lookup documentation](https://docs.kernel.org/filesystems/path-lookup.html) describes how the kernel uses cached directory entries and can retry parts of a walk when its assumptions change. The invariant describes the logical result. It does not imply one disk access per component.
+
+In our guest, `/desk/blind` had mode `0700`. It contained a readable file `plan` but no entry `gone`. Compare `blind/plan` and `blind/gone`. Both first steps reach the same directory. Neither request can search that directory under UID 1000 in this setup.
+
+<Figure
+  src="/images/os/openat/lookup.webp"
+  alt="Two paths begin at /desk and pass through blind. The final names plan and gone have dashed outlines."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 25.4</strong> Search permission fails at the shaded directory. The dashed names are the parts the caller cannot resolve. One exists and the other does not.</>}
+/>
+
+Both calls returned `EACCES`. A diagnosis that infers the existence of the final file from that result would have to give the same answer for both paths. It would necessarily be wrong for one. The kernel has reported a sufficient reason to reject the operation. It has not answered a separate question about the existence of an entry beyond the inaccessible directory.
+
+Now compare three paths containing no inaccessible intermediate directory. The [path resolution rules](https://man7.org/linux/man-pages/man7/path_resolution.7.html) give three different outcomes.
+
+- `gone` reaches a searchable directory with no entry of that name. The request fails with `ENOENT`.
+- `lock` resolves to an existing regular file. The selected nonowner class has no read bit. The read-only open fails with `EACCES`.
+- `plan/part` reaches a regular file at `plan`. The remaining name `part` requires that `plan` be a directory. The result is `ENOTDIR`.
+
+For `plan` alone the applicable read bit is set. The open succeeds. The string `plan` is therefore a valid final component in one request and an invalid intermediate component in another. Its position in the path changes the required operation.
+
+## Decoding the return value at two interfaces
+
+The QEMU trace shows the raw value of `a0` when execution resumes at `0x10214`, before any C library conversion. The [Linux error numbers for this target](https://raw.githubusercontent.com/torvalds/linux/v6.8/include/uapi/asm-generic/errno-base.h) include 2 for `ENOENT`, 13 for `EACCES` and 20 for `ENOTDIR`. A failure returns the negative of the error number through the raw interface.
+
+<Figure
+  src="/images/os/openat/result.webp"
+  alt="The plan request returned descriptor 4. The gone and lock requests returned minus 2 and minus 13, corresponding to ENOENT and EACCES."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 25.5</strong> The middle column shows signed register values. The first row supplies a usable descriptor. The two shaded values identify failures.</>}
+/>
+
+Let $Q=2^{64}$ be the number of register bit patterns and let $u$ be the raw bits interpreted as an unsigned integer. The signed two's complement value $r$ is
+
+$$
+r=\begin{cases}
+u & u<2^{63},\\
+u-Q & u\ge2^{63}.
+\end{cases}
+$$
+
+For `gone` the recorded bits were `0xFFFFFFFFFFFFFFFE`. That is $Q-2$, giving $r=-2$. For `lock` the low byte was `F3` and every higher byte was `FF`. The unsigned value was $Q-13$, giving $r=-13$. Both executions resumed at the same PC as a successful call. A return to user mode tells us that the handler returned control. The result register tells us what happened to the request.
+
+The C library exposes a different contract. Its `openat` returns `-1` on failure and records a positive error number in [`errno`](https://man7.org/linux/man-pages/man3/errno.3.html). A successful call can return zero. The application must test for failure before consulting `errno` and preserve the error before any intervening library call might change it.
+
+```c
+int fd = openat(dirfd, name,
+                O_RDONLY);
+if (fd == -1) {
+    int error = errno;
+    report_open_error(name, error);
+} else {
+    load_document(fd);
+    close(fd);
+}
+```
+
+This fragment illustrates the decision at the interface. Assume `load_document` consumes the descriptor synchronously without closing it. A real editor must separately check the results of reading and closing. It must also avoid treating a stale `errno` as a new failure after a successful call.
+
+## Why a missing file can produce EMFILE
+
+A file descriptor is a slot number. It is also a limited resource. Let $L$ be the process's current soft limit for [`RLIMIT_NOFILE`](https://man7.org/linux/man-pages/man2/getrlimit.2.html). For a new allocation the eligible numbers are zero through $L-1$. The value $L$ itself is excluded. Let $A$ be the set of occupied or reserved numbers within that range. The set $F$ of free candidates is
+
+$$
+F=\{0,\ldots,L-1\}\setminus A.
+$$
+
+Under the single-threaded assumptions of this example, a successful allocation for `openat` uses the lowest available number, $\min F$. If $F$ is empty, the allocator reports `EMFILE`. This is a statement about available numbers below the limit. It is more precise than counting every descriptor the process might hold, since lowering a limit does not by itself close already open descriptors above it.
+
+In the guest, standard input, output and error occupied 0, 1 and 2. Opening `/desk` supplied 3. The first five relative opens failed. The next open of `plan` returned 4. A second open of `plan` while 4 was still live returned 5. The process closed 5 and then set its descriptor limit to 5.
+
+<Figure
+  src="/images/os/openat/slots.webp"
+  alt="A descriptor limit of five covers slots zero to four. Standard streams use zero through two, desk uses three and plan uses four."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 25.6</strong> The shaded slot is the last eligible one. Closing descriptor 5 before imposing the limit did not leave a usable gap below it.</>}
+/>
+
+The vertical bars in $|A|$ count the elements of $A$. Each occupied or reserved number removes exactly one candidate from the $L$ eligible numbers. The number of free candidates is $|F|=L-|A|=5-5=0$. The remaining steps reproduce the three results from the introduction. The pathname is `gone` in every attempt and the four input registers are identical.
+
+1. **Before the limit change**, slot 4 was free. Linux reserved it, failed to resolve `gone` and released it. The raw result was $-2$.
+2. **With the table full**, the name could still be copied from user memory. Number reservation then failed. The raw result was $-24$, the code for `EMFILE`. The call never reached `do_filp_open` on this implementation path.
+3. **After closing 4**, the candidate set was $F=\{4\}$. The kernel reserved 4 again, found no `gone` entry and released the reservation. The result was again $-2$. Opening `plan` immediately afterward returned 4.
+
+There is a useful conservation rule here. Let $f$ count free candidate slots before a request. With no concurrent changes to the table or its limit, reservation reduces the count to $f-1$. Installation keeps that count unchanged. A failed lookup releases the one reserved slot, so $(f-1)+1=f$. When $f=0$, no reservation occurs. These cases explain why the failed requests do not consume a permanent descriptor and why failure can precede any lookup of the target.
+
+## What a successful descriptor guarantees
+
+The regular file `plan` produced both 4 and 5 while both opens were live. Each successful open created a separate open file description with an initial position of zero. A [`read`](https://man7.org/linux/man-pages/man2/read.2.html) of one byte on each would return `r` twice, assuming unchanged content. If we had instead duplicated 4 as in [Lesson 23](/os/the-kernel-the-desktop-and-the-editor/), the two descriptors would share the position. Consecutive one-byte reads would then give `r` and `a`.
+
+A number can also be reused after a close. In a separate Linux C test I opened `plan` containing `rain`, read one byte and closed it. I then opened `other` containing `snow`. Descriptor 4 was available again. The first byte now returned through 4 was `s`.
+
+<Figure
+  src="/images/os/openat/reuse.webp"
+  alt="Two successive uses of descriptor 4 refer to plan and then other."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 25.7</strong> The close between these observations ended the first binding. The integer alone cannot identify a file across time.</>}
+/>
+
+I repeated the C test with standard input closed immediately before the first file open. The available numbers now included zero. Both successful opens returned zero, each after the previous user of the slot had closed it. In C the condition `if (!fd)` is true for that successful descriptor and false for the failure value `-1`. The correct check for this function is `fd == -1`.
+
+The stable reference obtained by a successful open also has a limit. A later [replacement of the pathname](https://man7.org/linux/man-pages/man2/rename.2.html) leaves the descriptor referring to the opened file. The bytes can still change if another writer modifies that same file in place. An editor that needs an immutable document version needs an additional agreement with writers.
+
+## Should an editor check access before opening?
+
+Suppose an editor first tests whether the pathname is readable and then opens it only if the test passes. To compare this design with opening directly, fix the starting directory, request an existing file for reading and assume that the editor needs a usable descriptor. For the arithmetic, suppose both checks use the same credentials and the directory stays unchanged.
+
+Let $N$ be the number of selections and $K$ the number that pass the preliminary check, with $0\le K\le N$. Count only the application requests to test or open a name. Each is assumed to issue one system call. Write $C_{\rm direct}$ for the number of system calls when opening directly and $C_{\rm check}$ for the total with a preliminary test. The direct design issues one open per selection. The second design issues one check per selection plus one open per passing check.
+
+$$
+\begin{aligned}
+C_{\rm direct}&=N,\\
+C_{\rm check}&=N+K,\\
+C_{\rm check}-C_{\rm direct}&=K.
+\end{aligned}
+$$
+
+For 100 selections with 80 passing checks, the direct design makes 100 calls. The second design makes 100 checks and 80 opens, totaling 180 calls. If all 100 checks pass, it makes 200 calls, exactly twice as many as opening directly. If every check fails the counts are equal. The two designs may still report different errors. A preliminary check need not reserve a descriptor, so it can reach the missing name in a situation where `openat` would first report `EMFILE`. A request count cannot predict disk traffic or elapsed time because cached components may be reused.
+
+Now release the assumption of a stable name. At time $t_0$ the preliminary check finds a readable file A. At $t_1$ a writer replaces that entry with file B. At $t_2$ the editor opens the name. If B is readable it obtains B. If B is absent by then the open can fail. The successful check at $t_0$ established no reference that the later operation must use.
+
+There is a separate credential issue. The traditional [`access` interface](https://man7.org/linux/man-pages/man2/access.2.html) checks real IDs by default, which can differ from the IDs used for an actual open. It is useful when a program specifically needs that different question answered. For this editor the required result is an open descriptor. Attempting the read-only open directly and handling its result supplies that answer with one request.
+
+## Mapping errors to editor actions
+
+The editor can translate an error into a useful message without claiming to know more than the kernel reported. Preserve the user's current document while opening the next one. Even after the new descriptor is installed, the first read or the text decoder can still fail. Replacing the visible buffer is a separate application decision.
+
+<Figure
+  src="/images/os/openat/decision.webp"
+  alt="For ENOENT the proposed actions are Retry and Choose file. For EACCES they are Access and Choose file."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 25.8</strong> These are example interface choices. Access opens guidance about permissions. It does not change the caller’s credentials.</>}
+/>
+
+- **`ENOENT`.** “Could not find this path. Check the folder and filename.” A missing parent can cause the same error as a missing final name. Retrying makes sense after the user corrects the path or the directory changes.
+- **`EACCES`.** “Could not open this path for reading. Check access to the file and its folders.” Avoid claiming the file exists. The inaccessible directory case shows exactly why.
+- **`ENOTDIR`.** “Part of this path must be a folder.” In `plan/part` the user needs to change the prefix, even if a file named `part` exists elsewhere.
+- **`EMFILE`.** “This application has too many open files.” The editor can release unused descriptors it owns, then retry if appropriate. Changing the selected filename does not create another slot.
+
+**What was measured.** I ran the assembly routine in a single-hart QEMU 8.2.2 guest with OpenSBI 1.7 and Ubuntu Linux 6.8.0-31-generic. The test program verified UID 1000 and opened `/desk` as a directory. I compared the ten relative requests at the same `ecall` address with their signed return values at the following instruction. In order, the results were
+
+```text
+gone        -2
+lock       -13
+blind/plan -13
+blind/gone -13
+plan/part  -20
+plan         4
+plan         5
+gone       -24
+gone        -2
+plan         4
+```
+
+After the last open, a separate read obtained four bytes spelling `rain`. The register trace establishes the boundary inputs and outputs. The cited Linux source explains the internal reservation and lookup order. The descriptor reuse and zero tests used the C library in separate local Linux processes. The editor messages are design examples.
+
+## Self-check with worked answers
+
+**1.** A process has limit 6 and holds descriptors 0, 1, 3 and 5. It opens a missing name and then a readable existing file. Assume no other allocations. Which number does the second request obtain?
+
+The free set starts at $\{2,4\}$. The first attempt reserves 2 and releases it on failure. The next attempt can reserve 2 again and install the file reference. Counting four occupied slots and predicting descriptor 4 would overlook the gap.
+
+**2.** A caller receives `EACCES` for `blind/gone`. An administrator then grants search permission on `blind` while leaving its contents unchanged. What does the next attempt return in our model?
+
+Assuming a free slot, the original rejection point is gone. Lookup can now test the final name. Since `gone` was absent all along, the result becomes `ENOENT`. The change of error requires no deletion. It follows from reaching one additional step.
+
+**3.** A completed open returns to the instruction following `ecall`. Can that PC alone tell the editor whether the file was opened?
+
+No. Ten requests in the trace resumed at that address with six distinct results. The return position answers where execution continues. The result register answers what the operation produced. The next lesson examines other events that transfer control to a handler, including an exception caused by the current instruction and an interrupt reporting work completed by a device.
