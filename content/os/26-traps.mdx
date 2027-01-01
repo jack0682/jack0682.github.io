@@ -1,0 +1,246 @@
+---
+title: "Exceptions and Device Interrupts on RISC-V"
+slug: exceptions-and-device-interrupts
+lessonNumber: 26
+date: 2027-01-01
+summary: "Trace one disk interrupt and two illegal instruction exceptions at the same address. Decode the saved PC, check a Virtio completion and see how a four-byte adjustment loses an addition."
+---
+
+An **exception** is an event attributed to the instruction being executed. An **interrupt** is an asynchronous event, such as a device reporting that it has finished a read. RISC-V calls the transfer of control to a handler for either event a **trap**. We will use the saved instruction address and the device's own completion record to decide when a program can resume, when retrying will repeat a fault and when the operating system may terminate the process.
+
+In one run the processor entered the handler three times. All three entries saved `0x80000400`. The first came from a disk read, the next two from an illegal instruction. To explain that trace we need to know exactly what had finished at each entry. The answer is different for the processor and for the disk.
+
+## The instruction boundary at the saved PC
+
+In [Lesson 25](/os/opening-a-file-with-openat/) Linux advanced a saved program counter (PC) by four bytes after a user `ecall`. That instruction deliberately requested a service. This time the instruction at the saved address may still have work to do. For the simple integer instructions here, a *precise* trap gives software a boundary. Older instructions have produced their architectural effects. The instruction at the boundary has yet to produce its normal result. This statement concerns registers and program-visible effects. It makes no claim about speculative fetches, caches or partially executed vector instructions.
+
+I ran a small supervisor on one hardware thread (hart) of QEMU 8.2.2's 64-bit RISC-V `virt` machine. A machine-mode startup routine delegates the two events to supervisor mode (S-mode). The test runs there with address translation off, compressed instructions supported and no scheduler. It submits one virtual block read and waits with supervisor interrupts masked until an external interrupt is pending. Register `s4` holds decimal 40. The following is the critical sequence in the first build.
+
+```text
+enable:
+ csrsi sstatus, 2
+next:
+ addi s4, s4, 2
+```
+
+The first instruction sets bit 1 of the supervisor status register. Its address is `0x800003FC`. Adding its length of four bytes gives the address of `next`, which we call $P$. The pending interrupt is taken at that boundary. In the first build, `addi` at $P$ should add 2 to `s4`. In a second build, the assembler places two zero bytes there instead.
+
+<Figure
+  src="/images/os/traps/bytes.webp"
+  alt="At the same starting address the addi bytes are 13 0A 2A 00 and the illegal encoding is 00 00."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 26.1</strong> Each cell holds one byte in increasing address order. The first instruction occupies four bytes. The illegal encoding occupies two on this machine.</>}
+/>
+
+Read the first row in little-endian order. The low byte is `0x13` and the whole word is `0x002A0A13`. The bottom two bits are both one. In this encoding the next three bits select the ordinary 32-bit length class. The [RISC-V length rules](https://docs.riscv.org/reference/isa/v20260120/unpriv/intro.html) reserve an all-zero low halfword as illegal and assign it the shortest supported instruction length. With the [C extension](https://docs.riscv.org/reference/isa/v20260120/unpriv/c-st-ext.html) that is 16 bits. Thus the second build places its next instruction at $P+2$ bytes. Adding four there would land two bytes into the following instruction.
+
+## Reading sepc and scause together
+
+On entry the hart writes the saved address to `sepc` and the reason to `scause`. These are control and status registers (CSRs) of the hart. In our RV64 configuration each holds 64 bits. Here are the three entries in order from the second build, transcribed in hexadecimal. The last column is `s4` in decimal.
+
+```text
+sepc      scause             s4
+80000400  8000000000000009   40
+80000400  0000000000000002   40
+80000400  0000000000000002   40
+```
+
+To decode the [supervisor cause register](https://docs.riscv.org/reference/isa/v20260120/priv/supervisor.html), let $x$ be its unsigned value, $0\le x<2^{64}$. The interrupt flag $I$ occupies bit 63. The cause code $c$ occupies the remaining bits. Each bit pattern in the low field contributes less than $2^{63}$. Division by the weight of the high bit therefore separates the two fields exactly.
+
+$$
+\begin{aligned}
+x &= I\,2^{63}+c,\\
+I &= \lfloor x/2^{63}\rfloor,\\
+c &= x\bmod 2^{63}.
+\end{aligned}
+$$
+
+The floor discards the fractional part. The remainder gives the code. The first row is $2^{63}+9$, giving $(I,c)=(1,9)$, a supervisor external interrupt. Each later row gives $(0,2)$, an illegal instruction exception. These numbers identify classes of events. The 9 tells us neither which peripheral requested attention nor whether the read succeeded.
+
+<Figure
+  src="/images/os/traps/cause.webp"
+  alt="Bit 63 and the low code are 1 and 9 for IRQ, 0 and 2 for the illegal instruction."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 26.2</strong> Read the shaded bit first. The two rows use separate code spaces even though the saved PC is identical. Field widths are schematic.</>}
+/>
+
+A third CSR, `stval`, held zero in all three observations. For an illegal instruction the implementation can provide instruction bits there, but zero is also permitted. Here the bits themselves were zero. The log alone cannot distinguish those explanations. The bytes in the program image supply the missing evidence.
+
+## What the block device writes before notification
+
+The first row came from a request submitted much earlier. The driver and a Virtio block device exchange ownership of memory buffers through a queue in guest RAM. We used the modern memory-mapped I/O (MMIO) transport, a split virtqueue of size eight, and one outstanding request to read sector zero. The virtual disk begins with ASCII `A`, hexadecimal `41`. This is a raw sector read. It does not require a filesystem or a call to `openat`.
+
+The [Virtio 1.2 specification](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html) defines the split queue in §2.7, the MMIO registers in §4.2 and the block request in §5.2. A 16-byte descriptor contains a 64-bit buffer address, a 32-bit byte length, 16 flag bits and a 16-bit next index. Its location in the descriptor table identifies it. In this example three such descriptors describe three separate buffers.
+
+1. **Descriptor 0** points to a 16-byte header. The driver sets the 32-bit operation to `VIRTIO_BLK_T_IN` (0), clears the next 32 bits and writes the 64-bit sector number 0. The byte offset is $0\times512=0$. Changing only the sector to 3 starts the read at byte 1536.
+2. **Descriptor 1** gives the device permission to write 512 bytes of data. Its next index is 2. Descriptor 0 links to this buffer through its next index of 1.
+3. **Descriptor 2** allows one byte of status and ends the chain. The driver initialized that byte to `0xFF` so that an untouched buffer would be conspicuous. The device writes `0` for success or, for example, `1` for an I/O error.
+
+<Figure
+  src="/images/os/traps/request.webp"
+  alt="A 16-byte read header, a 512-byte data buffer starting with hex 41 and a one-byte status of 00."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 26.3</strong> The driver supplied the header. The device wrote the other two buffers. The gray byte tells us whether the data can be used as a successful read.</>}
+/>
+
+The driver puts the head index 0 in slot 0 of the *available ring*, the list of chains offered to the device. It orders those stores before changing `avail.idx` from 0 to 1, then notifies queue 0. The device can use the buffers as soon as it observes the published index. Publishing the index early would allow it to fetch an old address even if every field looked correct when inspected later.
+
+The device returns the chain in a second list, the *used ring*. It writes the result and a completion record before publishing the new `used.idx`. With notifications enabled, a used-buffer event sets bit 0 in `InterruptStatus`. There are now three distinct facts to check. An interrupt can be pending, a new completion can be present, and that completion can report an error.
+
+## When a pending external interrupt can enter S-mode
+
+On this [QEMU board](https://raw.githubusercontent.com/qemu/qemu/v8.2.2/hw/riscv/virt.c), the first Virtio MMIO device starts at `0x10001000` and uses [interrupt source 1](https://raw.githubusercontent.com/qemu/qemu/v8.2.2/include/hw/riscv/virt.h). Its signal reaches a platform-level interrupt controller (PLIC). For the supervisor context of hart 0 we enabled source 1, assigned priority 1 and set the [threshold](https://docs.riscv.org/reference/plic/v1.0.0/plic-thresholds.html) to 0. The priority exceeds the threshold, so the pending request can raise the supervisor external interrupt signal. Raising the threshold to 1 would prevent notification at this priority. Equality is insufficient.
+
+The hart makes a separate decision. Assume [delegation to S-mode](https://docs.riscv.org/reference/isa/v20260120/priv/machine.html), execution in S-mode and no competing traps. Let $p$ denote bit 9 of `sip` (SEIP, pending), $e$ bit 9 of `sie` (SEIE, individually enabled), and $g$ bit 1 of `sstatus` (SIE, globally enabled for this mode). Each takes values 0 or 1. All three conditions are necessary, so their product gives the eligibility indicator $E$.
+
+$$
+E=p\,e\,g.
+$$
+
+<Figure
+  src="/images/os/traps/gate.webp"
+  alt="SEIP and SEIE stay at one while SIE changes from zero to one."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 26.4</strong> The three indicators represent register bits. The top row already has a pending request. Only the bottom row permits entry while executing in S-mode.</>}
+/>
+
+The test reads `sip` and masks it with `0x200`, which is $2^9=512$. It waits for the result 512. At that instant $E=1\cdot1\cdot0=0$. The instruction `csrsi sstatus, 2` sets bit 1 because $2^1=2$. Now $E=1$. RISC-V requires reevaluation immediately after this explicit CSR write. That is how we made delivery reproducible at $P$ without predicting how long the disk would take.
+
+This controlled wait is a way to place the boundary in a trace. It would waste CPU time as a general disk driver. Also, the formula has a privilege assumption. In user mode, an interrupt routed to S-mode can be taken regardless of the SIE bit if the other conditions hold. And a synchronous illegal instruction can still trap with SIE clear.
+
+## Trap entry and the state a handler must preserve
+
+The hardware has two addresses to manage. It writes $P$ to `sepc` for possible resumption. It loads a different address into the live PC to start the handler. In direct mode the base address in `stvec` is the entry for all supervisor traps. Our base was `0x80000800`. Every row in the trace began executing its handler there.
+
+For comparison, suppose the hart supports vectored mode at the same base $B$. For an interrupt the entry is $B+4c$ in bytes, with four bytes per vector position and $c$ the cause code stripped of the flag. Code 9 adds 36 bytes, hexadecimal `24`, producing `0x80000824`. A synchronous exception still enters at $B$, even for code 2. Vectoring can select an interrupt-specific entry earlier. The trap still has to preserve the interrupted state and discover which external device signaled.
+
+On entry the hart also copies SIE to SPIE, which holds the previous interrupt-enable value. It clears SIE and records the previous privilege level in SPP. An origin in S-mode gives SPP equal to 1. An origin in user mode gives 0.
+
+<Figure
+  src="/images/os/traps/entry.webp"
+  alt="Before entry SIE is one. At entry SIE, SPIE and SPP are zero, one and one."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 26.5</strong> The dashes omit old values overwritten by entry. The shaded bit preserves the enable state that the return instruction will restore.</>}
+/>
+
+Check the numerical prediction. The three bits occupy positions 1, 5 and 8. Their combined mask is `0x122`. The handler read `sstatus` as `0x200000120`. Taking a bitwise AND with the mask gives `0x120`, exactly $2^5+2^8=288$. After `sret` returns to S-mode, SIE takes SPIE's value, SPIE becomes 1 and SPP clears. The same three bits then contribute $2^1+2^5=34$, or `0x22`, as observed.
+
+There is only one such supervisor return state per hart in this model. Imagine a different handler whose first operation is a load that faults before the handler has copied `sepc`. The new trap can overwrite $P$ with the address of that load. Clearing SIE offers no protection against that error. The software must preserve the outer return state before permitting nesting and keep the initial save path free of faults.
+
+The same obligation applies to live general registers. Our test reserves scratch registers and leaves `s4` untouched. A general-purpose kernel cannot assume a register is dead at an arbitrary interruption. [Linux 6.8 entry assembly](https://raw.githubusercontent.com/torvalds/linux/v6.8/arch/riscv/kernel/entry.S) makes room on a kernel stack, saves integer state and copies the CSRs into a memory record, including `PT_EPC` and `PT_CAUSE`. Its supervisor return path reloads the chosen status, PC and registers before `sret`. The hardware's CSR updates alone would leave no copy of a clobbered `s4`.
+
+## Claiming the interrupt and verifying the read
+
+The handler first knows only that an external interrupt occurred. It reads the PLIC [claim register](https://docs.riscv.org/reference/plic/v1.0.0/plic-claims.html) for its context at `0x0C201004`. This read selects the highest-priority pending source enabled for the context and clears its pending bit in the controller. The priority threshold controls notification. It does not filter this claim operation. Here the read returned 1. A claim may return zero if there is no longer a source to claim. Treating a second read as a harmless way to print the first result could consume a different request.
+
+Source 1 identifies the device interface on this board. The handler reads `InterruptStatus` at offset `0x60` from the device base. Its value is 1, so bit 0 reports used buffers. A value of 2 would instead indicate a configuration change. Now the driver has a reason to inspect the queue. In this run it reads `used.idx = 1` and its own consumed count is still zero.
+
+<Figure
+  src="/images/os/traps/record.webp"
+  alt="A used-ring entry contains id 0 and len 513 in two four-byte fields."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 26.6</strong> Eight bytes describe the completion. The shaded value is the length reported by the device in this run. It excludes the record itself.</>}
+/>
+
+For a split ring without the optional in-order feature, slot 0 begins four bytes after the used area's base, following two 16-bit fields for flags and index. Its two 32-bit values were `id = 0` and `len = 513`. The first identifies the descriptor chain. Under Virtio §2.7.8 the device must have written at least `len` bytes into the writable part of the chain before publishing the index. It may write more if space permits. Here 513 equals the entire writable capacity, 512 data bytes plus one status byte. The 16-byte header was read by the device. Counting it would incorrectly predict 529. The status was zero and byte zero of the data was `0x41`. The handler checked the index, ID, status and first data byte. It copied the length into `s5`, where the trace showed `0x201`, or 513. We did not compare all 512 data bytes.
+
+The ordering matters. Our driver reads the published index and executes a `fence` before loading the entry and buffers on this coherent virtual machine. Otherwise a reader on a weakly ordered system could use a stale status byte from before publication. A real driver must use the ordering and DMA synchronization primitives appropriate to its platform. A CPU fence alone need not make a noncoherent device's writes visible through a cached mapping.
+
+Finally, our one-request handler writes 1 to the device's `InterruptACK` at offset `0x64`, orders the I/O, then writes the claimed ID 1 to the PLIC [completion register](https://docs.riscv.org/reference/plic/v1.0.0/plic-completion.html). The first 1 is a bit mask. The second 1 names a source. Suppose the device moved to source 5 with the same status. The writes would be 1 and 5. Returning with `sret` substitutes for neither operation.
+
+## Counting completions when a queue wraps
+
+An interrupt status bit has only two states. If two requests finish before the driver checks a set bit, it can still see one set bit. Processing exactly one completion for each notification could leave the second buffer inaccessible to the application indefinitely. The driver needs a count derived from the queue.
+
+Keep the same eight-slot split ring and ordinary one-record-per-chain behavior. Consider many successive requests with the driver reclaiming and reusing descriptors. Let $U$ count all records published since initialization, $C$ those consumed, and $q=8$ the ring capacity in entries. For a functioning queue with no reset or reuse of outstanding buffers, the driver cannot consume unpublished entries and the device cannot return more chains than were offered. Each outstanding chain needs at least one descriptor. Thus the number $n$ of unread entries satisfies
+
+$$
+0\le n=U-C\le q.
+$$
+
+This is an upper bound. With our three direct descriptors per read, at most $\lfloor8/3\rfloor=2$ such reads can be outstanding simultaneously. A third would need nine descriptors. Two completions are enough to invalidate the one-per-interrupt assumption.
+
+The visible producer index has only 16 bits. Set $M=2^{16}=65536$ and write $u=U\bmod M$ for the device's published index and $v=C\bmod M$ for the driver's local index. Removing multiples of $M$ from either operand preserves the remainder of their difference. Because $0\le n<M$, exactly one possible backlog has that remainder.
+
+$$
+n=(u-v)\bmod M.
+$$
+
+Suppose $C=65535$ and $U=65537$. The stored values are $v=65535$ and $u=1$. Ordinary subtraction gives $-65534$. Adding one period gives $n=2$. A loop that runs only while the producer index is numerically greater than the consumer index would execute zero times.
+
+<Figure
+  src="/images/os/traps/ring.webp"
+  alt="In an eight-slot ring logical position 65535 uses slot 7 and position 65536 uses slot 0."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 26.7</strong> The outside numbers count positions without wrapping. Only the slot number is needed to locate a record. The first unread position is the number already consumed.</>}
+/>
+
+For unread entry $j$, starting at zero with $j<n$, the slot is $(C+j)\bmod q$. Since 8 divides 65536, replacing the full count with its low 16 bits leaves that slot unchanged. The driver consumes slots 7 and 0, advances its local index to 1 and now obtains a difference of zero. If the queue resets while the old consumer index survives, those counts refer to different histories. A fresh producer index of 0 against an old 65535 would falsely suggest one completion. Both sides must start from the same initialization.
+
+Linux makes this separation visible. Its [Virtio MMIO interrupt handler](https://raw.githubusercontent.com/torvalds/linux/v6.8/drivers/virtio/virtio_mmio.c) reads and acknowledges the status before dispatching queue callbacks. The [block completion routine](https://raw.githubusercontent.com/torvalds/linux/v6.8/drivers/block/virtio_blk.c) retrieves buffers in a loop. It disables callbacks while draining, then tries to enable them and repeats if work arrived in the gap. A final empty check followed by an unconditional return to sleep could otherwise miss work posted while notifications were suppressed. Our single-request handler has no second submission to cover that interval.
+
+**The cost of two notification policies.** For a separate design calculation, suppose two reads finish 6 microseconds apart. Let $h$ be the fixed CPU cost in cycles per interrupt, including entry, claim, acknowledgement and return. Let $d$ be the CPU cost in cycles to consume one record. Assume constant costs, negligible batching overhead and enough time for the first handler to finish before the second completion. Immediate notification twice costs $2h+2d$ cycles. One notification after both reads costs $h+2d$ cycles because the driver still processes both records.
+
+With illustrative costs of $h=120$ and $d=80$ cycles, the totals are 400 and 280 cycles. The saving is 120 cycles, or $120/400=30\%$ of the first total. The first request waits an extra 6 microseconds for notification. If the second read never arrives, a strict two-record policy can wait forever. A timeout can bound that extra wait. The cycle counts are model inputs. The QEMU trace establishes event order only.
+
+## Returning to the interrupted addition exactly once
+
+After servicing the read, the supervisor has changed the queue and device state. The interrupted integer calculation should make exactly the same progress as it would without the interrupt. Assume the handler preserves all inputs to the calculation and that no other agent changes them. The return state must place the PC at the first instruction whose effect is still owed. Here that address is $P$ and the live input is `s4 = 40`.
+
+Let $m$ count committed executions of the [addition](https://docs.riscv.org/reference/isa/v20260120/unpriv/rv32.html) before the check that follows it. Let $y_m$ be the resulting integer in `s4`. We consider small values without overflow. Initially $y_0=40$. Every execution adds two, so $y_{m+1}=y_m+2$. Repeated substitution gives
+
+$$
+y_m=40+2m.
+$$
+
+<Figure
+  src="/images/os/traps/resume.webp"
+  alt="The first return starts at addi and yields 42. Starting at the check at P plus four skips addi and leaves 40."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 26.8</strong> The triangle marks where execution resumes. Both builds accepted the same disk completion. Only the top one preserved the calculation.</>}
+/>
+
+I ran a third build with the same addition and a deliberately changed interrupt return. It wrote `sepc + 4` back to `sepc`. Compare the two traces at the check beginning at `0x80000404`.
+
+- **Resume at the saved address.** The processor executes `addi` and then the check. With $m=1$, the check sees $40+2=42$ and passes.
+- **Advance the return by four bytes.** The processor starts at the check. With $m=0$, the check sees $40+0=40$ and fails. The missing operation leaves a difference of two despite successful I/O.
+
+Preserving the address alone is insufficient. Suppose the handler borrowed `s4` for the source ID 1 and returned without restoring it. Even with the correct PC the result would be $1+2=3$. This last case is a prediction, separate from the measured runs. A correct continuation preserves both the point of execution and the state on which that execution depends.
+
+## Repeated illegal instructions and Linux signal delivery
+
+Return to the second build. Its external handler returned to $P$ just as in the successful run. The processor now encountered `00 00`. The read was already complete. Nothing about reading those disk bytes could make the zero instruction legal. At the next handler entry the flag was clear, the cause was 2 and `s4` was still 40.
+
+The exception handler incremented a private count and retried once with the saved PC unchanged. The same exception occurred. On the second occurrence the test recorded the result and stopped. To see why further retries would not help, isolate the inputs to instruction decoding. They are the bytes at the PC, the supported and enabled instruction set, and the applicable execution mode. Assume the same accessible mapping and no intervening events. The private count is absent from that list.
+
+Initially those inputs give an illegal encoding. If they do so on one attempt and the handler restores them unchanged, the next attempt must decode the same illegal encoding. Induction gives repeated failure for every retry under that policy. The two observations test the first step. The argument explains the unobserved repetitions. A handler that changes relevant state can break the premise.
+
+Linux illustrates the distinction for **user-mode** exceptions. In [Linux 6.8 on RISC-V](https://raw.githubusercontent.com/torvalds/linux/v6.8/arch/riscv/kernel/traps.c) the user path in `do_trap_insn_illegal` first offers the event to `riscv_v_first_use_handler`. The [first-use routine](https://raw.githubusercontent.com/torvalds/linux/v6.8/arch/riscv/kernel/vector.c) checks for vector support and verifies that the thread’s vector state is off. If the saved instruction bits are zero, it tries to fetch the word at the saved user PC. It checks for a vector instruction before allocating storage for this thread’s vector registers. On success it enables the vector state and arranges for its restoration. The same instruction can now run. Even this recovery has a failure path. An allocation failure in this version leads to a request for `SIGBUS`. An all-zero halfword cannot become a vector instruction that way. If the first-use handler declines, Linux requests `SIGILL` with `ILL_ILLOPC` and the offending address.
+
+Under the [default signal disposition](https://man7.org/linux/man-pages/man7/signal.7.html), `SIGILL` terminates the process with a core-dump action. Whether a core file is produced depends on system settings. A process with an installed signal handler can take a different path. The S-mode test above has no Linux signal machinery. Its two-attempt stop was a choice in the test program. Linux imposes no such two-attempt rule here.
+
+The address rule now follows from what has been accomplished. Completing an ordinary user `ecall` normally consumes the request, so Linux arranges to continue past its four bytes. Resolving a recoverable fault can allow the original instruction to run. Servicing a device leaves the interrupted addition outstanding. In the unrecoverable case, returning to the same instruction may never be appropriate. The interrupt flag classifies an event. Choosing the continuation still requires a policy and evidence that the intended work was done.
+
+## Self-check with worked answers
+
+**1.** A supervisor reads `scause = 0x8000000000000009` and claims source 5. The device reports `InterruptStatus = 1`. Can the driver deliver a successful read immediately?
+
+No. The three numbers identify an external interrupt, the platform source and a used-buffer event. The driver still needs a published entry, a matching outstanding request and its result. If the status byte is 1, the request completed with an I/O error. The MMIO acknowledgement mask is still 1 and the PLIC completion ID is still 5.
+
+**2.** In the same queue the consumer index is 65534 and the published index is 1. Is that consistent with the three-descriptor requests used here?
+
+The modular difference is $1-65534+65536=3$. Three outstanding completions require nine direct descriptors. The table holds eight. Even though three entries fit in the used ring, that snapshot violates the stronger bound for this request layout. Check the queue generation, the snapshot and the assumed descriptor format before consuming anything.
+
+**3.** A handler returns to the saved address and the CPU immediately enters a handler again at the same saved address. Has the device necessarily interrupted twice?
+
+Compare both cause fields first. In our second build the pair changed from $(1,9)$ to $(0,2)$. One read completed and the first attempt at the interrupted instruction failed. On the next entry the pair remained $(0,2)$. Only that last pair of entries exhibited the repeated exception. Conversely, repeated external interrupts would call for checking pending sources and device state.
+
+An interrupt can give the operating system control while the interrupted calculation remains perfectly valid. In the next lesson a timer supplies that opportunity even when a program makes no system calls. We will separate the instant the handler gains control from the scheduler's decision about which thread runs next.
