@@ -1,0 +1,262 @@
+---
+title: "Timer Interrupts and CPU Preemption"
+slug: timer-interrupts-and-preemption
+lessonNumber: 27
+date: 2027-01-02
+summary: "Trace a timer interrupt inside a loop that never calls the kernel. Compare two return paths on RISC-V, account for delayed expirations and follow a Linux round-robin decision from the clock event to the context switch."
+---
+
+A **timer interrupt** transfers control to a handler when a programmed time has been reached and the processor permits delivery. A kernel can use that opportunity to **preempt** a running thread, suspending it involuntarily so that another can run. We will interrupt a calculation that makes no system calls, predict which instruction can resume, and account for the time between a timer deadline and another thread's first instruction.
+
+In two runs I recorded three timer interrupts at the same three counter values. One run made zero changes of thread. The other made two. A third run produced three entries into the handler without a single additional increment of the interrupted calculation. To explain all three runs, we will track the timer's comparison value, each thread's saved state and the set of threads eligible to run.
+
+## A user loop with no voluntary kernel entry
+
+In [Lesson 26](/os/exceptions-and-device-interrupts/), a block device reported that a read had finished. A running program need never submit a read. To obtain control even then, the kernel can arrange for a future interrupt before letting the program run. The CPU can spend the intervening time executing user instructions directly.
+
+Consider the entire user code of thread A. The supervisor initializes its integer register `s4` to zero. The assembler emits four bytes per instruction here. A starts at `0x80000400`.
+
+```text
+A:
+ addi s4, s4, 1
+ j A
+```
+
+The addition changes `s4` and advances the program counter (PC) to `0x80000404`. The unconditional jump there sends the PC back to the addition. With accessible code, no debugging events and no interrupts or exceptions, the next PC always belongs to this pair of addresses. The first instruction puts it in the pair and each possible step keeps it there. Integer wraparound changes the register value but leaves the jump unconditional. The loop itself supplies no path to the kernel.
+
+I ran a small supervisor on one hardware thread, or hart, of QEMU 8.2.2's RV64 `virt` machine. The supervisor set a timer before returning to user mode. It made a selection after the first and second interrupts and ended the test at the third. In the **Solo** run only A could run. In **Pair** a second thread B was also ready. For this test the policy alternates when both are ready. The kernel code and user loops are part of one test image. This setup isolates control flow and provides no memory isolation between programs.
+
+<Figure
+  src="/images/os/timers/runs.webp"
+  alt="At counts 1000, 2000 and 3000 the interrupted threads were A, A, A in Solo and A, B, A in Pair."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 27.1</strong> Each cell identifies the user thread interrupted at its right edge. The shaded interval is B's turn. Handler execution time is omitted from this schematic.</>}
+/>
+
+## Converting a duration to an absolute timer value
+
+A clock source lets software read how far time has advanced. A clock event device lets it request a future notification. [Linux timekeeping documentation](https://docs.kernel.org/6.8/timers/timekeeping.html) distinguishes these roles. On our machine, reading `time` supplies the current count. Writing `stimecmp` sets the comparison value for this hart. The latter register is available through the [RISC-V Sstc extension](https://docs.riscv.org/reference/isa/v20250508/priv/sstc.html).
+
+The [machine timer](https://docs.riscv.org/reference/isa/v20260120/priv/machine.html) advances at a constant timebase frequency. The [QEMU board definition](https://raw.githubusercontent.com/qemu/qemu/v8.2.2/hw/riscv/virt.c) supplies the [default frequency](https://raw.githubusercontent.com/qemu/qemu/v8.2.2/include/hw/intc/riscv_aclint.h) of 10,000,000 counts per second. Call this frequency $f$. A counter increment lasts $1/f$ seconds, here 100 nanoseconds. This frequency tells us how to interpret the clock. It gives no instruction throughput for a physical CPU.
+
+Let $C_0$ be the sampled starting count and $T>0$ a requested interval in seconds measured from that count's time coordinate. Let $N$ be the smallest whole number of counts spanning at least that interval and $D$ the absolute target. Assume that the addition fits in 64 unsigned bits. Since $N/f\ge T$, multiplying by the positive frequency and taking the least integer that qualifies gives
+
+$$
+\begin{aligned}
+N &= \lceil fT\rceil,\\
+D &= C_0 + N.
+\end{aligned}
+$$
+
+For $T=100\,\mu\mathrm{s}$, the prefix micro means one millionth. Multiplying $10^7$ counts per second by $100\times10^{-6}$ seconds yields exactly 1000 counts. The first sample in the trace was zero. The supervisor therefore programmed 1000. At a starting count of 7200, the same interval would require 8200. Writing 1000 in the second case would request a time already in the past.
+
+<Figure
+  src="/images/os/timers/compare.webp"
+  alt="A marker at 1000 separates counts 998 and 999 from the shaded range beginning at 1000."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 27.2</strong> The comparison is unsigned and includes equality. The shading represents a true comparison. The pending bit may reflect the change later.</>}
+/>
+
+Rounding up matters at a boundary. A request for 250 ns spans 2.5 counts, so we program three. The target is 300 ns from the sampled tick. The rounding error on this grid is nonnegative and strictly less than one count. If the software actually read the counter 80 ns after that tick, only 220 ns would remain until the target. A minimum delay measured from the physical read instant needs a bound on that unknown fraction as well. A software timestamp has finite resolution.
+
+## From a pending comparison to a supervisor trap
+
+The supervisor's last three operations before returning to user code were a time read, an addition and a write to a control and status register (CSR). In the test, `s9` holds the initial timestamp and `s10` keeps a copy of the deadline for later arithmetic.
+
+```text
+ rdtime s9
+ addi s10,s9,1000
+ csrw stimecmp,s10
+ sret
+```
+
+The machine-mode startup code enabled supervisor access with `menvcfg.STCE` and `mcounteren.TM` and delegated supervisor timer interrupts through bit 5 of `mideleg`. The supervisor enabled that source by setting bit 5 of `sie`, called STIE. The resulting mask is $2^5=32$, hexadecimal `0x20`. Delegation sets the destination privilege level. The enable bit determines whether this source can cause entry there.
+
+Let $C$ be the current count. When $C\ge D$, the comparison becomes true. The pending bit STIP in `sip` must eventually reflect that result. With the delegation above and no competing trap, the [supervisor interrupt rules](https://docs.riscv.org/reference/isa/v20260120/priv/supervisor.html) now depend on the current mode. In user mode, STIP and STIE together suffice. While already in supervisor mode, the global supervisor enable SIE in `sstatus` must also be set.
+
+This distinction is observable. SIE was clear when A first ran in user mode. At the first trap, the saved previous enable bit SPIE was zero and the previous privilege bit SPP was zero. The handler read `sip = 0x20`. If the same program were spinning in supervisor mode with SIE clear, even a continuously pending timer could wait throughout that loop. A claim that the kernel must regain control within one period requires more assumptions.
+
+<Figure
+  src="/images/os/timers/cause.webp"
+  alt="The high bit of scause is one and the remaining field contains five."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 27.3</strong> The recorded RV64 value was 0x8000000000000005. Code 5 selects the supervisor timer interrupt. The external interrupt in Lesson 26 used code 9.</>}
+/>
+
+The hart wrote `0x80000404` to `sepc` and began executing at `0x80000800`, the direct trap entry in `stvec`. The former address identifies the jump still to be executed by A. The latter identifies supervisor code that starts by reading `time`. Neither address identifies a replacement thread. At this instant the hardware has accomplished the transfer into the kernel.
+
+## How a saved PC and an accumulator distinguish two threads
+
+A **context switch** changes which thread's execution state is active. Our two loops use only the PC and `s4` as live, thread-specific state. They share the same privilege settings and address space. The supervisor reserves other registers for its own bookkeeping. B starts at `0x80000500` with a private initial `s4` of zero.
+
+```text
+B:
+ addi s4, s4, 3
+ j B
+```
+
+The first timer finds A's `s4` equal to 50000. In Solo the supervisor reprograms the timer, leaves `sepc` and `s4` intact and executes `sret`. The pending jump resumes A. In Pair the supervisor saves A's `sepc` in `s5` and its `s4` in `s6`. It then loads `sepc` from `s7` and `s4` from `s8`, the pair initially prepared for B. The same `sret` instruction now starts B.
+
+<Figure
+  src="/images/os/timers/save.webp"
+  alt="At the first switch, A holds PC offset 0x404 and s4 of 50000. B holds offset 0x500 and s4 of zero."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 27.4</strong> PCs are byte offsets from 0x80000000. A will resume at a jump. B will execute its first addition. The cards show the saved register pairs.</>}
+/>
+
+The following rows give the first counter sample inside each handler, the interrupted thread, its PC offset and its live accumulator. I obtained them from the emulator register trace. The first three rows belong to Solo, the last three to Pair.
+
+```text
+1000    A    0x404     50000
+2000    A    0x404     99999
+3000    A    0x404    149998
+1000    A    0x404     50000
+2000    B    0x504    149988
+3000    A    0x404     99996
+```
+
+There is a useful invariant. For thread $i$ in the set $\{A,B\}$ let $n_i$ count its completed additions, $a_i$ the increment per addition, and $x_i$ its accumulator, either live or saved while suspended. Both start at zero. Before wraparound,
+
+$$
+x_i=a_i n_i,\qquad a_A=1,\quad a_B=3.
+$$
+
+An addition increases both sides by the same amount. A jump changes neither side. Saving and restoring the matching pair preserves the value and the next instruction. Those operations exhaust the possibilities here, so the equation survives any number of correct switches. In Pair, B performed $149988/3=49996$ additions. A performed $99996-50000=49996$ further additions after resuming. During B's turn A's saved value remained 50000.
+
+Suppose the supervisor restores A's PC but leaves B's 149988 in `s4`. Even if the next interval contains exactly the same 49996 additions by A, the result becomes $149988+49996=199984$. A's correct result was 99996. The discrepancy of 99988 is precisely the difference between the incoming and saved accumulators. This counterexample is calculated. The tests restored both fields.
+
+The minimalist state is sufficient only because we control every instruction. A general kernel must also preserve the stack and the other live registers. [Linux's RISC-V trap code](https://raw.githubusercontent.com/torvalds/linux/v6.8/arch/riscv/kernel/entry.S) saves a register frame on a kernel stack. The thread can later resume through that frame even if another thread has used the same hart in between.
+
+## Leaving an expired timer armed
+
+The counter keeps advancing after the first trap. Reading `time` tells the handler how late it is. Reading `scause` identifies the source. Neither read moves the comparison value. With no counter wrap, $C\ge D$ stays true until software changes the target or the clock. If delivery remains enabled on return, the same outstanding request can immediately cause another trap.
+
+Solo and Pair both added 1000 to the previous target before each return and wrote the result to `stimecmp`. At the first entry the new target 2000 exceeded the sampled count 1000. The comparison was false again. For a controlled third run I began with Solo and removed just the two instructions that advanced and wrote the deadline. The handler still checked the cause, counted entries and stopped at the third.
+
+<Figure
+  src="/images/os/timers/stale.webp"
+  alt="Three successive entries each show the user accumulator 50000 over a timer comparison value of 1000."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 27.5</strong> The upper displays represent three observations of the same register. The lower numbers are the unchanged deadline. All three saved PCs also pointed to the same jump.</>}
+/>
+
+In this run every handler sample of `time` was also 1000. Several instructions can run within a single clock count in this model. The repeated PC alone proves little because the loop revisits the jump. Register `s4` makes the difference visible. At the third entry Solo had advanced by $149998-50000=99998$ additions since the first. With the stale deadline the difference was $50000-50000=0$. The timer produced repeated kernel entries while the user computation made no further progress.
+
+There is a second way to see back-to-back entries. Sstc permits a delay before STIP clears after software writes a future target. Suppose the handler observes a current count of 1001 and a next deadline of 2000 on reentry. Charging another elapsed period would be wrong. A handler can compare the current time with its next recorded deadline and process only work actually due. The stale-target run is different in one observable detail. The recorded comparison value still equals 1000.
+
+**Scope of the measurements.** I ran each configuration three times with [QEMU instruction counting](https://www.qemu.org/docs/master/system/invocation.html) set to `shift=0,sleep=off`. The sampled times, deadlines, saved PCs and accumulator values agreed across the three repetitions of each configuration. The nominal virtual time step is one nanosecond per instruction. The emulator does not model processor cycles accurately. The trace records the value read by the handler's first instruction. Equal counts for the deadline and that read do not establish zero interrupt latency, a physical iteration rate or a bound for Linux.
+
+## Keeping periodic deadlines aligned after a delay
+
+A single pending bit cannot count missed periods. Suppose the policy calls for one event every $P$ counts, where $P$ is a positive integer. Let $D$ now denote the earliest unprocessed deadline. Number the deadlines with integers $j=0,1,2,\ldots$. The corresponding times are $D+jP$. In the trace the handler was prompt enough to add one period. We will remove that assumption and keep the same 1000-count period.
+
+Let $C$ be a fresh sample taken when computing the next target. If $C<D$, nothing is due. Otherwise an index is due exactly when $D+jP\le C$. Subtracting the initial deadline and dividing by the period gives $j\le(C-D)/P$. The floor gives the last eligible index. Counting from zero adds one, so the number $k$ of elapsed deadlines is
+
+$$
+k=\begin{cases}
+0 & C<D,\\
+1+\lfloor(C-D)/P\rfloor & C\ge D.
+\end{cases}
+$$
+
+<Figure
+  src="/images/os/timers/phase.webp"
+  alt="A sample at 3400 lies after the deadlines 1000, 2000 and 3000 and before 4000."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 27.6</strong> Filled dots are deadlines already reached. The open dot is the first future deadline on the original schedule. This is a calculated delay example.</>}
+/>
+
+With $D=1000$, $P=1000$ and $C=3400$, the elapsed distance is 2400 counts. Two complete periods have passed since the first due time. Including that first event gives $k=3$. The new target $D'=D+kP$ is 4000. The remaining 600 counts are 60 microseconds. If the sample were exactly 3000, equality would still include the third event.
+
+For $k>0$ the last due index was $k-1$ and the next one is $k$. This proves the invariant
+
+$$
+D'-P\le C<D'.
+$$
+
+Adding just one period to the old target would give 2000, still expired. Adding a period to the sample would give 4400. That is a valid choice for a fresh delay of 100 microseconds, but it moves this periodic schedule by 400 counts, or 40 microseconds. If each handler runs 40 microseconds late and each new target starts from the late sample, the tenth such update shifts the schedule by 400 microseconds. Advancing from the old deadline retains the original phase.
+
+The proof holds at the sample instant. If programming the comparator takes more than the remaining 600 counts, the new target can already be past when written. A robust timer implementation handles another expiration or retries with a fresh sample. The [Linux 6.8 high-resolution timer code](https://raw.githubusercontent.com/torvalds/linux/v6.8/kernel/time/hrtimer.c) separates these concerns. `hrtimer_forward` advances a software expiration by whole intervals, including the exact-boundary case, and enforces a resolution floor. It does not itself enqueue the timer. The event programming path in `hrtimer_interrupt` handles retries. A count of three due periods also leaves a policy choice about whether to perform three updates or combine them into one.
+
+## How Linux turns a timer event into a scheduling decision
+
+The demonstration chose the next thread inside a tiny handler. Linux has several decisions to make first. A single per-CPU timer may serve sleeping threads, accounting and other deadlines. The earliest event might only run a callback. We can follow one specific path in Linux 6.8 by assuming an active scheduling tick, a high-resolution clock event and two equal-priority real-time threads using `SCHED_RR` on one CPU. The following is a source-level analysis. The QEMU test above did not boot Linux.
+
+**Program the event.** In the [RISC-V clock driver](https://raw.githubusercontent.com/torvalds/linux/v6.8/drivers/clocksource/timer-riscv.c), `riscv_clock_next_event` adds an interval to the current counter. On RV64 with Sstc it writes the result to `stimecmp`. The alternative path requests a timer through the supervisor binary interface (SBI). Both give the lower layer an absolute target. On interrupt, `riscv_timer_interrupt` stops the current event and calls the per-CPU event handler. With Sstc, stopping programs the maximum unsigned value. This removes the expired comparison under normal operating conditions.
+
+**Account for the current thread.** When the scheduling timer is due, the [high-resolution tick callback](https://raw.githubusercontent.com/torvalds/linux/v6.8/kernel/time/tick-sched.c) can call `tick_sched_handle` with a valid interrupt frame. It reaches [`update_process_times`](https://raw.githubusercontent.com/torvalds/linux/v6.8/kernel/time/timer.c), which accounts for the tick and calls `scheduler_tick`. The [scheduler core](https://raw.githubusercontent.com/torvalds/linux/v6.8/kernel/sched/core.c) locks this CPU's run queue, updates its clock and invokes the current scheduling class's `task_tick` method. The class supplies the policy for what to do with that elapsed tick.
+
+**Test the remaining time slice.** In the [real-time class](https://raw.githubusercontent.com/torvalds/linux/v6.8/kernel/sched/rt.c), `task_tick_rt` decrements `p->rt.time_slice` for round-robin threads. Suppose A has two ticks left. The first update changes 2 to 1 and returns from the time-slice check. The next changes 1 to 0 and refills the field with the configured round-robin slice. What happens next depends on the queue. Assume no group hierarchy, throttling, migration or higher-priority arrivals.
+
+<Figure
+  src="/images/os/timers/queue.webp"
+  alt="The queue starts with A followed by B. Moving A to the tail leaves B at the head."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 27.7</strong> Both threads are runnable at the same priority. The shaded head indicates the next candidate. The ordering can change while the CPU is still executing kernel code.</>}
+/>
+
+If A is the sole member, both of its list links point to the list head. The test `prev != next` on those links fails. There is no peer to rotate in. With B behind A, the links differ. The code moves A to the tail and calls `resched_curr`. For the local CPU this can set the current task's need-reschedule flag. If A used `SCHED_FIFO`, `task_tick_rt` would return before the round-robin decrement. The hardware interrupt alone imposes no universal slice length.
+
+**Select and switch.** One place to act on that request is the [return-to-user work loop](https://raw.githubusercontent.com/torvalds/linux/v6.8/kernel/entry/common.c). It checks `_TIF_NEED_RESCHED` and calls `schedule` when required. In the scheduler core, `pick_next_task` selects a task. The comparison `prev != next` here compares task pointers, unlike the earlier test of list links. Only when the selected task differs does this branch increment the switch count and invoke `context_switch`. An interrupt, a request to reconsider, a selection and a switch are four separately observable events.
+
+## Bounding the time to another thread's first instruction
+
+Consider a single CPU running A. Suppose an input completion has already made B runnable at time $r$. For this model the next scheduling opportunity is a timer deadline at $d$. Assume A and B stay runnable and the policy chooses B at that opportunity. Many real wakeups can request rescheduling earlier. We deliberately exclude those paths to isolate the timer contribution.
+
+Measure all timestamps on one clock in microseconds. Let $h$ be handler entry, $s$ the start of the scheduling decision and $b$ the instant B starts executing user code. Under the stated order, define $W$ as the wait for the deadline, $L$ as delivery latency, $K$ as kernel work and deferral before scheduling, and $S$ as selection, switching and return time. The total response time $R$ follows by cancellation of adjacent endpoints.
+
+$$
+\begin{aligned}
+W &= d-r,& L &= h-d,\\
+K &= s-h,& S &= b-s,\\
+R &= b-r\\
+  &= W+L+K+S.
+\end{aligned}
+$$
+
+Use the illustrative timestamps 135, 200, 209, 221 and 225 in that order. The wait is 65 microseconds. Delivery takes 9, reaching the scheduling point takes 12 more, and selection through return takes 4. The total is $65+9+12+4=90$ microseconds. Direct subtraction gives the same result, $225-135=90$. From timer expiry to B’s first instruction the delay is $b-d=225-200=25$ microseconds. The other 65 elapsed before expiry. Counting only the last 4 would omit most of the response.
+
+Now let the periodic opportunity spacing be $T=100\,\mu\mathrm{s}$. If every opportunity is serviced and B is chosen at the first one after it becomes ready, $W\le T$. Suppose independent engineering analysis bounds the next three terms by 9, 12 and 4 microseconds respectively. Then $R\le100+9+12+4=125$ microseconds. The numerical bound depends on those assumptions. A single trace cannot supply the three maxima.
+
+Change only the delivery assumption. Suppose A is in supervisor code with SIE clear from time 190 through 260. Even with immediate entry at 260 once interrupts are enabled, $L=60$ microseconds. Keeping the other costs fixed gives $R=65+60+12+4=141$ microseconds. The 125-microsecond guarantee fails although the timer reached 200 on time. If a higher-priority thread can keep B from being selected indefinitely, even a finite delivery bound cannot imply a finite response bound for B.
+
+## Periodic ticks and one-shot events during idle time
+
+A periodic scheduling tick is a policy for requesting recurrent service. A one-shot timer is a mechanism for requesting a single future event. Software can implement periodic service by repeatedly programming one-shot events, as our supervisor did. It can also skip intermediate ticks when there is no scheduling work due.
+
+Consider a separate four-millisecond window with an idle CPU, a requested wakeup at the end and no other events. Both designs must service that wakeup. One requests a tick every millisecond. The other programs the known wakeup directly. Count timer entries in the interval after time zero up to and including 4 ms.
+
+<Figure
+  src="/images/os/timers/idle.webp"
+  alt="A periodic tick occurs at 1, 2, 3 and 4 milliseconds. A single programmed event occurs at 4 milliseconds."
+  width={1774}
+  height={887}
+  caption={<><strong>Figure 27.8</strong> Dots mark timer entries in an idealized quiet interval. The last entry serves the same wakeup in both designs. Three earlier entries are avoidable under these assumptions.</>}
+/>
+
+For a simple cost model let $H$ be the fixed CPU time per timer entry and $J$ the total extra bookkeeping cost for skipping ticks. Exclude the common work of waking the thread. With costs measured in microseconds the totals are $4H$ and $H+J$. Subtracting gives savings of $3H-J$. If $H=2$ and $J=1$, the totals are 8 and 3 microseconds. The saving is 5 microseconds of CPU work over 4000 microseconds of elapsed time. If $J=6$, the costs tie. This compares CPU work, with no assumption that energy scales proportionally.
+
+The conclusion changes if an earlier deadline arrives. If a new request at 1 ms requires service at 2 ms, retaining only the 4 ms target risks a 2 ms delay. The CPU responsible for the timer must learn of the new minimum and arrange earlier delivery. [Linux's NO_HZ documentation](https://docs.kernel.org/6.8/timers/no_hz.html) describes omitting scheduling ticks on idle CPUs and, subject to additional conditions, on selected CPUs with one runnable task. Other deadlines and interrupts remain possible. The observation that a thread ran for longer than a nominal tick interval therefore cannot by itself diagnose a timer failure.
+
+## Self-check with worked answers
+
+**1.** The 10 MHz counter reads 8500. The supervisor wants a delay of 37.25 microseconds from that time coordinate. What should it write, and what happens if the write completes at count 8874?
+
+The clock advances ten counts per microsecond. The requested interval is $37.25\times10=372.5$ counts. Round up to 373 and add 8500 to obtain 8873. At 8874 the comparison is already true. A supervisor timer interrupt can become pending immediately after the write, with delivery still subject to the enable and privilege rules.
+
+**2.** The first outstanding deadline is 5000, the period is 250 counts and the new sample is exactly 5750. How many deadlines are due and what is next?
+
+The difference is 750 counts, or three periods. Include the starting deadline. The four due counts are 5000, 5250, 5500 and 5750. Advancing by four periods gives $5000+4\times250=6000$. Advancing by three would leave the equality case asserted.
+
+**3.** A trace contains two timer entries at the same saved PC. Does this establish that A ran continuously between them?
+
+No. Solo returned to the same jump after many additions. The stale-target run returned to the same address without executing another addition. Even the first and third samples in Pair agree on the PC despite B running in between. Check the saved thread identity, accumulator, comparator and intervening switch records. A PC identifies an instruction address. It cannot reconstruct the scheduling history.
+
+The next lesson compares three ways to enter the kernel side by side. A system call requests a service, a fault may require an instruction to be retried, and a timer can interrupt a valid computation. The state required for a correct return depends on what the kernel actually accomplished.
